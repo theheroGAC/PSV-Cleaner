@@ -1,143 +1,24 @@
 # PSV Cleaner Changelog
 
-## Version 1.18 - November 17, 2026
+## Version 1.19
 
-### Added
-- **Multi-Language Support**: Real system language detection via `sceAppUtilSystemParamGetInt` plus manual selector in Options (`Auto`, `EN`, `IT`, `ES`, `FR`, `DE`, `PT`, `JP`).
-- **Dynamic UI Themes**: Live switching between `Dark Slate`, `Light`, `OLED Black`, and `Vita Blue`, persisted in `settings.bin` (with v1 migration).
-- **Large File & Leftover Archive Finder**: Finds big files (`>= 10/50/100/250 MB`) and leftover `.vpk`/`.pkg`/`.zip`/`.7z`/`.rar`/`.cso` packages across `ux0:`, `uma0:`, `imc0:`, and `ur0:data/`.
-- **TaiHEN / Plugin Auditor**: Detects `ux0:tai/` vs `ur0:tai/` conflicts, broken `config.txt` plugin entries, duplicates, and unused/backup `.skprx`/`.suprx` files with one-button `config.txt.bak` backup.
-- **Orphan Save ZIP Backup**: Standard PKZIP archive backup of orphaned savedata (`zlib` deflate) to `uma0:PSV_Cleaner_Backups/` or `ux0:data/PSV_Cleaner/saves_backup/` with optional post-backup deletion.
-- **Storage Analyzer Drill-Down**: Interactive directory explorer (`X` to open subfolders, `O` to go up, `△` to delete safe items).
-- **Real Game & Homebrew Names**: Parses `param.sfo` (`TITLE` / `STITLE`) to display readable app names in Per-App Cleaning and Orphan Scanner.
-- **Persistent Whitelist & Cleanup History**: Exclude specific paths or Title IDs (`whitelist.txt`), view historical sessions (`history.log`), and track lifetime recovered space (`stats.bin`).
-- **On-Screen Toast Notifications & Vita Controls**: Non-blocking toast overlay, `L`/`R` fast page scrolling, left analog stick navigation, front touchscreen tap/swipe, `SceImeDialog` text search, About/Controls screen, and instant result dismissal.
-- **Expanded Multi-Volume Coverage**: Added `uma0:`, `imc0:`, `ur0:` crash dumps, `rePatch/`, `reAddcont/`, `bgdl/w/`, `ptmp/`, and full Options menu toggles for all core categories.
+### Major Upgrades
+- **GitHub Self-Updater**: Checks `https://api.github.com/repos/theheroGAC/PSV-Cleaner/releases/latest` for newer versions, displays release notes, downloads the `.vpk` with progress & emergency stop, verifies ZIP CRC-32 across all entries, and safely installs or stages the verified VPK.
+- **Performance & 60 FPS Engine**: Batched `quarantine.idx` writes (`quarantineBeginBatch`/`EndBatch`), buffered 4 KB RAM `last_session.log` writes, atomic fast-path whitelist check when empty, mounted-volume cache skipping unmounted `uma0:`/`imc0:`, iterative stack sizing with zero per-file `malloc`, and removed extra UI sleep & periodic 360-frame full scans.
+- **Redesigned Vita UI**: Layered shadow/highlight cards, rounded gradient progress bars, animated vector battery glyph + charging bolt, beveled `L`/`R` shoulder triggers, oval `START`/`SELECT` pills, and vector icons across Tools and Modes.
+- **Universal App, Game & Port Cleaner**: Dynamically discovers and safely cleans temporary/cache/shader/log folders across ALL PS Vita Title IDs AND non-TitleID homebrew/port data directories (`ux0:data/*`, `uma0:data/*`, `imc0:data/*`), without hardcoding individual titles and without touching game assets, configs, patches, DLCs, or savedata.
+- **Quarantine Safe Bin (Undo / Restore)**: Eligible `ux0:` items (`<= 64 MB`) can be safely moved instantaneously via metadata rename to `ux0:data/PSV_Cleaner/quarantine/` with one-button Restore or Purge inside the new Quarantine Restore Bin tool.
+- **Dry-Run Simulation Mode**: Simulate any cleanup profile, Smart Clean, Preview Clean, Orphan Clean, Large File Clean, or TaiHEN Clean with full safety verification and session logging while modifying zero files.
+- **System & Health Diagnostics**: Real-time hardware monitor displaying PS Vita model, username, confirm button layout, battery health (`SOH %`), cycle count, temperature, voltage, ARM/BUS/GPU clock speeds, free User/CDRAM/PhyCont RAM, mounted partition utilization, and `ur0:` low-space alerts.
+- **Interactive Smart Clean & Session Audit Log**: Toggle individual cleanup groups directly on the Smart Clean preview screen, and inspect per-file audit actions (`DELETE`, `QUARANTINE`, `SKIP`, `DRY-RUN`, `FAIL`) in `last_session.log` from History.
+- **Dashboard 2.0 & Header Telemetry**: Live storage health bars for all mounted partitions (`ux0:`, `ur0:`, `uma0:`, `imc0:`), Quarantine Bin summary, 1-press `[R]` Smart Clean shortcut, live battery %, and active `[DRY-RUN]` / `[SAFE-BIN]` status badges.
+- **TaiHEN Auditor v2**: Marks critical CFW/storage plugins (`[CRIT]`) to prevent accidental removal and adds one-click safe auto-commenting of broken or duplicate `config.txt` lines (with automatic `config.txt.bak` creation).
+- **Orphan Scanner & Save ZIP Backup v2**: Physical-cartridge-aware `appmeta/` detection (marks unverified bubbles as `REVIEW` instead of hiding or auto-deleting), multi-volume savedata ZIP backup (`ux0:`, `uma0:`, `imc0:`) with EOCD integrity verification, and batch ZIP backup for all orphan saves.
+- **Full 7-Language Localization**: Translated all 52 Advanced Options names/descriptions and all new tools across EN, IT, ES, FR, DE, PT, and JP.
 
-### Fixed
-- **Preview Filtering & Multi-Select**: Extension filter (`tmp`, `log`, `cache`, `dmp`, `vpk`, `pkg`) and text search now filter displayed rows, with checkboxes for cleaning selected or filtered files.
-- **Exclude VitaDB Cache**: Fixed off-by-one `strncmp` length (`17` vs `16`) and covered `ux0:vdb_data/` and `ux0:data/vdb_vpk/`.
-- **Wildcard Pattern Support**: Expanded `*` globs in `TEMP_PATHS[]` and `safetyPathIsCurated()` across scan, preview, smart clean, and deletion.
-- **ScanCache Subdirectory Detection**: Checks recursive directory mtime (depth 2) so changes in subfolders invalidate stale cache entries.
-- **README Controls Alignment**: Fixed Orphan Scanner confirm button documentation (`△ / START`).
-
----
-
-## Version 1.17 - September 26, 2026
-
-### Added
-- **Storage Analyzer**: Detailed volume analysis for `ux0:`, `ur0:`, `uma0:`, and `imc0:`. Displays total/used/free space, category breakdown (app, patch, addcont, data, license, tai, temp), and top largest directories.
-- **Smart Clean**: Comprehensive intelligent cleanup system that scans system caches, crash dumps, and unneeded temp files across partitions with an interactive pre-clean preview and post-clean metrics report.
-- **Orphan Scanner**: Identifies leftover directories and files from previously uninstalled games, patches, DLCs, and homebrews across `ux0:data/`, `ux0:patch/`, `ux0:addcont/`, `ux0:appmeta/`, and `ux0:license/`. Includes support for homebrew data directories with manual confirmation.
-- **Safety Engine**: Robust multi-tier verification (`SAFE`, `REGENERABLE`, `ORPHANED`, `REVIEW`, `PROTECTED`). Absolutely protects system volumes (`os0:`, `vs0:`), plugins (`tai/`), active game assets, and user save data (`ux0:user/00/savedata/`).
-- **Tools Menu**: Dedicated launcher accessible via `L-trigger` from the main dashboard for quick navigation to Storage Analyzer, Smart Clean, and Orphan Scanner.
-
-### Improved & Fixed
-- **UI & Layout Enhancements**: Widened information cards and optimized typography across Storage Analyzer, Smart Clean Preview, and Orphan Scanner to prevent any text clipping or overflow on the 960x544 display.
-- **High-Performance Non-Blocking Scans**: Directory traversal uses iterative bounded slot arrays and cooperative CPU yields, preventing memory bloat and keeping Emergency Stop immediately responsive even on massive storages.
-- **Deletion Efficiency**: Minimized delay cycles during bulk file deletions while preserving UI interactivity and safe abort capability.
-
----
-
-## Version 1.16 - August 14, 2026
-
-### Fixed
-- **Console freeze during cleaning**: cleaning now runs on a background worker thread. The UI keeps rendering and reading input during Quick Clean, Complete Clean, Selective Clean and per-app cleaning — no more frozen screen.
-- **Emergency stop always responsive**: the Circle button is polled every frame during cleaning, even on very large directories.
-- **Safer deletion**: `deleteRecursive` no longer deletes files while iterating the same open directory handle (entries are collected first), which could stall `sceIoDread` on FAT/exFAT; added periodic yields.
-- **Non-blocking space refresh**: the space calculation no longer blocks the main loop while waiting for the app rescan.
-
-### Changed
-- Version bumped to 1.16.
-
----
-
-## Version 1.07 - November 11, 2025
-
-Big update! Added a ton of new features that make cleaning way more useful and fun.
-
-### New Stuff
-- **Smart Preview Mode**: You can now see all files before deleting them, sort by name or size, and filter by file type (tmp, log, cache, etc.). Super helpful for knowing exactly what you're cleaning!
-- **VitaDB Support**: Added full support for cleaning VitaDB's cache and temp files. You can choose to exclude VitaDB cache if you want to keep it fast.
-- **Better Exclusions**: Added options to exclude picture folders and VPK files from cleaning. More control over what gets deleted.
-
-### Improved Controls
-- **Preview Screen**: Use △ to sort files, □ to filter by type, D-Pad to navigate, X to clean, O to cancel
-- **Menu Scrolling**: Long menus now scroll properly with a visual scrollbar
-- **Better Feedback**: Everything feels more responsive and clear
-- Expanded cleanup to cover even more temp files and caches
-
----
-
-## Version 1.06 - November 5, 2025
-
-This was a big cleanup and improvement release. Made the app faster and more reliable.
-
-### What Changed
-- **Fixed VPK File Deletion**: Now actually deletes .vpk files properly from the root directory
-- **Better UI**: Fixed button labels and made the interface clearer
-- **More Cleanup**: Added support for RetroArch temp files, crash dumps, screenshots, and package temp files
-- **Animations**: Added particle effects to the progress bar - makes waiting more fun
-- **Smart Caching**: The app remembers previous scans to start up faster next time
-- **Emergency Stop**: You can safely stop cleaning mid-operation with the O button
-
-### Performance
-- Much faster scanning thanks to the caching system
-- Better memory management for large file operations
-- Cleaner codebase with no unnecessary code
-
----
-
-## Version 1.05 - November 2, 2025
-
-Focused on making the app faster and more efficient.
-
-### Key Changes
-- **Smart Caching System**: The app now saves scan results and only rescans when directories change. Startup is way faster!
-- **Code Cleanup**: Removed old unused code and comments to make everything cleaner
-- **Performance**: Up to 5x faster loading on subsequent runs
-- **Memory**: Better memory usage and cleanup
-
----
-
-## Version 1.04 - October 13, 2025
-
-Added safety features for long cleaning operations.
-
-### New Features
-- **Emergency Stop**: Press the O button during cleaning to safely stop the operation
-- **Better Feedback**: Clear messages when operations are interrupted
-- **Safe Interruption**: The app handles stops gracefully without corrupting anything
-
----
-
-## Version 1.02 - October 1, 2025
-
-Major expansion of what the app can clean!
-
-### Big Additions
-- **File Preview**: See exactly what files will be deleted before you clean them
-- **Way More Cleanup Paths**: Added 40+ new locations to clean, including:
-  - VitaGrafix, reF00D, NoNpDrm caches
-  - WebKit and network temp files
-  - Media thumbnails and RetroArch shaders
-  - SQLite databases and package files
-- **Statistics**: Shows how much space you freed and how many files were deleted
-- **Crash Dump Detection**: Finds and shows .psp2dmp and .psp2core files
-
-### Fixes
-- Space calculation now works correctly in subdirectories
-- Auto-refreshes space available after cleaning
-- Better memory management for large file lists
-
----
-
-## Version 1.01 - Previous Release
-
-Basic cleaning functionality with progress indication.
-
----
-
-## Version 1.00 - Initial Release
-
-First version! Could clean basic temp files and had a simple interface.
+### Safety & Reliability Fixes
+- **Zero-False-Positive Temp Extension Matching**: Fixed `isTempFile` so filenames containing substrings like `log` or `temp` (e.g. `dialogue.bin`, `catalog.dat`, `template.xml`) are never falsely matched, and removed `patch/`, `addcont/`, `rePatch/`, `reAddcont/` from per-app temp scanning.
+- **Container Directory Protection (`safetyCanRemoveDir`)**: Preserves essential top-level directories (`ux0:temp`, `ux0:cache`, `ux0:data`, `ux0:download`, `ux0:picture`, `ux0:data/PSV_Cleaner`, etc.) and system files (`id.dat`, `app.db`, `iconlayout.ini`, `sce_pfs/`, `config.txt`).
+- **Dynamic Heap `ScanWalker`**: Replaced fixed 512-slot static stack with dynamically growing heap stack (up to 16384 slots), preventing silent subtree skips on large storages.
+- **Preview Deduplication & Accurate Byte Accounting**: Added O(1) normalized-path hash deduplication in Preview, removed overlapping `TEMP_PATHS` and user `download/` root auto-wiping, enabled incremental `ScanCache` updates, and tracked exact bytes across all cleanup stages.
+- **Thread-Safe Atomics & Mutexes**: Protected shared counters, progress, whitelist, history/stats, quarantine index, title cache, and session logs with atomic operations and `SceKernelLwMutexWork` locks.
