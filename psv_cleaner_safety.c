@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 #include "psv_cleaner_safety.h"
 
@@ -15,6 +16,7 @@ static const struct {
     {"ux0:app/", "system application data"},
     {"ux0:appmeta/", "system application metadata"},
     {"ux0:patch/", "game patch data"},
+    {"ux0:addcont/", "game dlc data"},
     {"ux0:license/", "license data"},
     {"ux0:system/", "system data"},
     {"ux0:shell/", "shell data"},
@@ -28,6 +30,9 @@ static const struct {
     {"ux0:tai/", "kernel plugin configuration"},
     {"ux0:ac/", "system data"},
     {"ux0:bd/", "system data"},
+    {"ux0:rePatch/", "game mod data"},
+    {"ux0:reAddcont/", "game mod dlc data"},
+    {"ux0:data/PSV_Cleaner/", "cleaner configuration and backups"},
     {"ur0:app/", "system application data"},
     {"ur0:config/", "system configuration"},
     {"ur0:shell/", "shell data"},
@@ -38,49 +43,139 @@ static const struct {
     {"ur0:data/", "system data"},
     {"uma0:app/", "system application data"},
     {"uma0:appmeta/", "system application metadata"},
+    {"uma0:patch/", "game patch data"},
+    {"uma0:addcont/", "game dlc data"},
+    {"uma0:license/", "license data"},
     {"uma0:user/", "user data"},
     {"uma0:tai/", "kernel plugin configuration"},
+    {"uma0:PSV_Cleaner_Backups/", "savedata backups"},
     {"imc0:app/", "system application data"},
     {"imc0:appmeta/", "system application metadata"},
+    {"imc0:patch/", "game patch data"},
+    {"imc0:addcont/", "game dlc data"},
+    {"imc0:license/", "license data"},
     {"imc0:user/", "user data"},
     {"imc0:tai/", "kernel plugin configuration"},
     {"vs0:", "system partition"},
     {"os0:", "system partition"},
     {"sa0:", "system partition"},
-    {"vd0:", "system partition"}
+    {"vd0:", "system partition"},
+    {"pd0:", "system partition"},
+    {"tm0:", "system partition"},
+    {"ud0:", "system partition"},
+    {"gro0:", "cartridge partition"},
+    {"grw0:", "cartridge save partition"},
+    {"sd0:", "system partition"},
+    {"xmc0:", "memory card partition"}
 };
 
 static const char *SAFETY_PROTECTED_EXACT[] = {
     "ux0:app",
     "ux0:appmeta",
     "ux0:patch",
+    "ux0:addcont",
     "ux0:license",
     "ux0:data",
+    "ux0:data/PSV_Cleaner",
+    "ux0:data/PSV_Cleaner/quarantine",
+    "ux0:data/PSV_Cleaner/saves_backup",
     "ux0:picture",
+    "ux0:picture/SCREENSHOT",
     "ux0:video",
     "ux0:music",
     "ux0:photo",
+    "ux0:download",
+    "ux0:downloads",
     "ux0:user",
+    "ux0:user/00",
+    "ux0:user/00/savedata",
     "ux0:system",
     "ux0:temp",
     "ux0:cache",
     "ux0:log",
+    "ux0:ptmp",
+    "ux0:bgdl",
+    "ux0:bgdl/t",
+    "ux0:bgdl/w",
     "ux0:tai",
     "ux0:rePatch",
     "ux0:reAddcont",
+    "ux0:pspemu",
     "ur0:app",
     "ur0:data",
     "ur0:user",
     "ur0:temp",
     "ur0:tai",
+    "ur0:shell",
     "uma0:app",
     "uma0:data",
     "uma0:user",
+    "uma0:temp",
+    "uma0:cache",
+    "uma0:log",
+    "uma0:ptmp",
     "uma0:tai",
+    "uma0:PSV_Cleaner_Backups",
     "imc0:app",
     "imc0:data",
     "imc0:user",
+    "imc0:temp",
+    "imc0:cache",
+    "imc0:log",
+    "imc0:ptmp",
     "imc0:tai"
+};
+
+static const char *SAFETY_PROTECTED_CONTAINER_DIRS[] = {
+    "ux0:temp",
+    "ux0:data/temp",
+    "ux0:cache",
+    "ux0:log",
+    "ux0:ptmp",
+    "ux0:data",
+    "ux0:download",
+    "ux0:download/temp",
+    "ux0:downloads",
+    "ux0:downloads/temp",
+    "ux0:bgdl",
+    "ux0:bgdl/t",
+    "ux0:bgdl/w",
+    "ux0:picture",
+    "ux0:picture/.thumbnails",
+    "ux0:picture/SCREENSHOT",
+    "ux0:video",
+    "ux0:video/.thumbnails",
+    "ux0:music",
+    "ux0:music/.cache",
+    "ux0:photo",
+    "ux0:photo/cache",
+    "ux0:VitaShell/trash",
+    "ux0:VitaShell/cache",
+    "ux0:VitaShell/temp",
+    "ux0:VitaShell/log",
+    "ux0:data/VitaDB",
+    "ux0:data/PSV_Cleaner",
+    "ux0:data/PSV_Cleaner/quarantine",
+    "ux0:data/PSV_Cleaner/saves_backup",
+    "ux0:notification",
+    "ur0:temp",
+    "ur0:temp/sqlite",
+    "ur0:data",
+    "ur0:shell",
+    "ur0:shell/temp",
+    "uma0:temp",
+    "uma0:cache",
+    "uma0:log",
+    "uma0:ptmp",
+    "uma0:data",
+    "uma0:bgdl/t",
+    "uma0:bgdl/w",
+    "imc0:temp",
+    "imc0:cache",
+    "imc0:log",
+    "imc0:ptmp",
+    "imc0:data",
+    "imc0:bgdl/w"
 };
 
 static int safetyCharUpper(int c) {
@@ -121,12 +216,16 @@ static void safetyNormalizePath(const char *src, char *dst, size_t size) {
 }
 
 static int safetySamePath(const char *a, const char *b) {
-    size_t la = strlen(a);
-    size_t lb = strlen(b);
-    if (la > 0 && a[la - 1] == '/') la--;
-    if (lb > 0 && b[lb - 1] == '/') lb--;
+    char na[SAFETY_MAX_PATH];
+    char nb[SAFETY_MAX_PATH];
+    safetyNormalizePath(a, na, sizeof(na));
+    safetyNormalizePath(b, nb, sizeof(nb));
+    size_t la = strlen(na);
+    size_t lb = strlen(nb);
+    if (la > 0 && na[la - 1] == '/') la--;
+    if (lb > 0 && nb[lb - 1] == '/') lb--;
     if (la != lb) return 0;
-    return strncasecmp(a, b, la) == 0;
+    return strncasecmp(na, nb, la) == 0;
 }
 
 static int safetyHasComponent(const char *path, const char *name) {
@@ -155,10 +254,32 @@ static int safetyHasExtension(const char *path, const char *ext) {
     return strncasecmp(base + baseLen - extLen, ext, extLen) == 0;
 }
 
+static int safetyIsHardSystemPath(const char *path) {
+    char normPath[SAFETY_MAX_PATH];
+    safetyNormalizePath(path, normPath, sizeof(normPath));
+    static const char *HARD_PREFIXES[] = {
+        "os0:", "vs0:", "sa0:", "vd0:", "pd0:", "tm0:", "ud0:", "gro0:", "grw0:", "sd0:", "xmc0:",
+        "ux0:app/", "ur0:app/", "uma0:app/", "imc0:app/",
+        "ux0:user/", "ur0:user/", "uma0:user/", "imc0:user/",
+        "ux0:tai/", "ur0:tai/", "uma0:tai/", "imc0:tai/",
+        "ux0:system/", "ux0:shell/", "ux0:kd/", "ux0:mms/", "ux0:resource/", "ux0:saverom/",
+        "ux0:registry/", "ux0:config/", "ux0:ac/", "ux0:bd/",
+        "ur0:config/", "ur0:shell/", "ur0:data/",
+        "ux0:data/PSV_Cleaner/"
+    };
+    for (size_t i = 0; i < sizeof(HARD_PREFIXES) / sizeof(HARD_PREFIXES[0]); i++) {
+        size_t len = strlen(HARD_PREFIXES[i]);
+        if (strncasecmp(normPath, HARD_PREFIXES[i], len) == 0) return 1;
+    }
+    return 0;
+}
+
 static const char *safetyProtectedReason(const char *path) {
+    char normPath[SAFETY_MAX_PATH];
+    safetyNormalizePath(path, normPath, sizeof(normPath));
     for (size_t i = 0; i < sizeof(SAFETY_PROTECTED_PREFIXES) / sizeof(SAFETY_PROTECTED_PREFIXES[0]); i++) {
         size_t len = strlen(SAFETY_PROTECTED_PREFIXES[i].prefix);
-        if (strncasecmp(path, SAFETY_PROTECTED_PREFIXES[i].prefix, len) == 0) {
+        if (strncasecmp(normPath, SAFETY_PROTECTED_PREFIXES[i].prefix, len) == 0) {
             return SAFETY_PROTECTED_PREFIXES[i].reason;
         }
     }
@@ -250,9 +371,31 @@ int safetyIsVolumeRoot(const char *path) {
     return 0;
 }
 
+int safetyIsProtectedSystemFile(const char *path) {
+    if (!path) return 1;
+    char normPath[SAFETY_MAX_PATH];
+    safetyNormalizePath(path, normPath, sizeof(normPath));
+    const char *base = safetyBaseName(normPath);
+    if (!base || base[0] == '\0') return 0;
+
+    if (strcasecmp(base, "id.dat") == 0) return 1;
+    if (strcasecmp(base, "app.db") == 0) return 1;
+    if (strcasecmp(base, "iconlayout.ini") == 0) return 1;
+    if (strcasecmp(base, "boot_config.txt") == 0) return 1;
+    if (strcasecmp(base, "config.txt") == 0 && safetyHasComponent(normPath, "tai")) return 1;
+    if (safetyHasComponent(normPath, "sce_pfs")) return 1;
+    if (safetyHasComponent(normPath, "app") && strcasecmp(base, "eboot.bin") == 0) return 1;
+    if (strncasecmp(normPath, "ux0:data/PSV_Cleaner/", 21) == 0 &&
+        strncasecmp(normPath, "ux0:data/PSV_Cleaner/quarantine/", 32) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
 int safetyPathIsProtected(const char *path) {
     if (!safetyPathIsValid(path)) return 1;
     if (safetyIsVolumeRoot(path)) return 1;
+    if (safetyIsProtectedSystemFile(path)) return 1;
 
     for (size_t i = 0; i < sizeof(SAFETY_PROTECTED_EXACT) / sizeof(SAFETY_PROTECTED_EXACT[0]); i++) {
         if (safetySamePath(path, SAFETY_PROTECTED_EXACT[i])) return 1;
@@ -260,6 +403,22 @@ int safetyPathIsProtected(const char *path) {
 
     if (safetyProtectedReason(path) != NULL) return 1;
     return 0;
+}
+
+int safetyCanRemoveDir(const char *path) {
+    if (!safetyPathIsValid(path)) return 0;
+    if (safetyIsVolumeRoot(path)) return 0;
+
+    for (size_t i = 0; i < sizeof(SAFETY_PROTECTED_EXACT) / sizeof(SAFETY_PROTECTED_EXACT[0]); i++) {
+        if (safetySamePath(path, SAFETY_PROTECTED_EXACT[i])) return 0;
+    }
+
+    for (size_t i = 0; i < sizeof(SAFETY_PROTECTED_CONTAINER_DIRS) / sizeof(SAFETY_PROTECTED_CONTAINER_DIRS[0]); i++) {
+        if (safetySamePath(path, SAFETY_PROTECTED_CONTAINER_DIRS[i])) return 0;
+    }
+
+    if (g_whitelistFn && g_whitelistFn(path, NULL)) return 0;
+    return 1;
 }
 
 int safetyPathIsCurated(const char *path) {
@@ -281,7 +440,11 @@ int safetyPathIsCurated(const char *path) {
         }
 
         size_t entryLen = strlen(normEntry);
-        if (strncasecmp(normPath, normEntry, entryLen) == 0) return 1;
+        if (strncasecmp(normPath, normEntry, entryLen) == 0) {
+            if (normEntry[entryLen - 1] == '/' || normPath[entryLen] == '\0' || normPath[entryLen] == '/') {
+                return 1;
+            }
+        }
 
         if (entryLen > 0 && normEntry[entryLen - 1] == '/') {
             if (strlen(normPath) == entryLen - 1 && strncasecmp(normPath, normEntry, entryLen - 1) == 0) return 1;
@@ -329,6 +492,8 @@ static int safetyIsCacheLike(const char *path) {
     if (safetyHasComponent(path, "cache")) return 1;
     if (safetyHasComponent(path, "caches")) return 1;
     if (safetyHasComponent(path, "thumbnails")) return 1;
+    if (safetyHasComponent(path, ".thumbnails")) return 1;
+    if (safetyHasComponent(path, ".cache")) return 1;
     if (safetyHasExtension(path, "cache")) return 1;
     return 0;
 }
@@ -368,6 +533,7 @@ static int safetyIsInstallerPackage(const char *path) {
     if (safetyHasExtension(path, "zip")) return 1;
     if (safetyHasExtension(path, "7z")) return 1;
     if (safetyHasExtension(path, "rar")) return 1;
+    if (safetyHasExtension(path, "cso")) return 1;
     return 0;
 }
 
@@ -414,6 +580,11 @@ static void safetyClassify(SafetyItem *item, int orphanHint) {
         return;
     }
 
+    if (safetyIsProtectedSystemFile(path)) {
+        safetySet(item, CAT_PROTECTED, GRP_PROTECTED, SAFETY_CERTAINTY_NONE, "critical system file");
+        return;
+    }
+
     if (g_whitelistFn && g_whitelistFn(path, item->titleId)) {
         safetySet(item, CAT_PROTECTED, GRP_PROTECTED, SAFETY_CERTAINTY_NONE, "whitelisted by user");
         return;
@@ -431,6 +602,7 @@ static void safetyClassify(SafetyItem *item, int orphanHint) {
             if (orphanHint == SAFETY_ORPHAN_CERTAIN) {
                 safetySet(item, CAT_ORPHANED, GRP_ORPHANED, SAFETY_CERTAINTY_CERTAIN, "orphaned application data");
             } else {
+                item->orphan_review = 1;
                 safetySet(item, CAT_REVIEW, GRP_REVIEW, SAFETY_CERTAINTY_PROBABLE, "possible orphan data");
             }
             return;
@@ -439,7 +611,8 @@ static void safetyClassify(SafetyItem *item, int orphanHint) {
         if (orphanHint == SAFETY_ORPHAN_CERTAIN) {
             safetySet(item, CAT_ORPHANED, GRP_ORPHANED, SAFETY_CERTAINTY_CERTAIN, "data of an uninstalled application");
         } else {
-            safetySet(item, CAT_REVIEW, GRP_REVIEW, SAFETY_CERTAINTY_NONE, "possible orphan, link uncertain");
+            item->orphan_review = 1;
+            safetySet(item, CAT_REVIEW, GRP_REVIEW, SAFETY_CERTAINTY_PROBABLE, "possible orphan, review recommended");
         }
         return;
     }
@@ -530,7 +703,7 @@ void safetyRecompute(SafetyItem *item) {
             allowed = (item->certainty >= SAFETY_CERTAINTY_CERTAIN || item->user_selected);
             break;
         case CAT_REVIEW:
-            allowed = ((item->user_selected || item->curated) && item->certainty >= SAFETY_CERTAINTY_PROBABLE);
+            allowed = (item->user_selected && item->certainty >= SAFETY_CERTAINTY_PROBABLE);
             break;
         default:
             allowed = 0;
@@ -553,6 +726,16 @@ int safetyVerifyDelete(const SafetyItem *item, char *reasonOut, size_t reasonSiz
         return 0;
     }
 
+    if (safetyIsVolumeRoot(item->path)) {
+        if (reasonOut) safetyCopy(reasonOut, reasonSize, "volume root");
+        return 0;
+    }
+
+    if (safetyIsProtectedSystemFile(item->path)) {
+        if (reasonOut) safetyCopy(reasonOut, reasonSize, "critical system file");
+        return 0;
+    }
+
     if (g_whitelistFn && g_whitelistFn(item->path, item->titleId)) {
         if (reasonOut) safetyCopy(reasonOut, reasonSize, "whitelisted item");
         return 0;
@@ -568,11 +751,24 @@ int safetyVerifyDelete(const SafetyItem *item, char *reasonOut, size_t reasonSiz
         return 0;
     }
 
+    if (safetyHasComponent(item->path, "SCREENSHOT") && !item->user_selected) {
+        if (reasonOut) safetyCopy(reasonOut, reasonSize, "screenshots require explicit selection");
+        return 0;
+    }
+
     if (safetyPathIsProtected(item->path)) {
         int exempt = 0;
-        if (safetyPathIsCurated(item->path)) exempt = 1;
-        else if (safetyIsDumpFileName(safetyBaseName(item->path))) exempt = 1;
-        else if (item->category == CAT_ORPHANED && item->certainty >= SAFETY_CERTAINTY_CERTAIN) exempt = 1;
+        if (safetyPathIsCurated(item->path)) {
+            exempt = 1;
+        } else if (safetyIsDumpFileName(safetyBaseName(item->path))) {
+            exempt = 1;
+        } else if (!safetyIsHardSystemPath(item->path)) {
+            if (item->category == CAT_ORPHANED && item->certainty >= SAFETY_CERTAINTY_CERTAIN) {
+                exempt = 1;
+            } else if (item->category == CAT_REVIEW && item->orphan_review && item->user_selected && item->certainty >= SAFETY_CERTAINTY_PROBABLE) {
+                exempt = 1;
+            }
+        }
 
         if (!exempt) {
             if (reasonOut) safetyCopy(reasonOut, reasonSize, "protected system path");
@@ -607,7 +803,7 @@ void safetyPlanResetDefaults(SmartCleanPlan *plan) {
 
 void safetyPlanAdd(SmartCleanPlan *plan, const SafetyItem *item) {
     if (!plan || !item) return;
-    if (item->group < GRP_TEMPORARY || item->group > GRP_PROTECTED) return;
+    if ((unsigned int)item->group > (unsigned int)GRP_PROTECTED) return;
 
     plan->files[item->group]++;
     plan->bytes[item->group] += item->size;
@@ -615,7 +811,7 @@ void safetyPlanAdd(SmartCleanPlan *plan, const SafetyItem *item) {
 
 int safetyGroupDeletable(ItemGroup group, const SmartCleanPlan *plan) {
     if (!plan) return 0;
-    if (group < GRP_TEMPORARY || group > GRP_PROTECTED) return 0;
+    if ((unsigned int)group > (unsigned int)GRP_PROTECTED) return 0;
     if (group == GRP_REVIEW || group == GRP_PROTECTED) return 0;
     return plan->enabled[group] ? 1 : 0;
 }

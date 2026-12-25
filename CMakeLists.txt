@@ -8,15 +8,15 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
   endif()
 endif()
 
-project(PSV_Cleaner VERSION 1.0 LANGUAGES C)
+project(PSV_Cleaner VERSION 1.19 LANGUAGES C)
 
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "PSV Cleaner")
 set(VITA_TITLEID "CLEAN0000")
-set(VITA_VERSION "01.18")
+set(VITA_VERSION "01.19")
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -Wall -fno-lto")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -Wl,-q -Wall -Wextra -Wno-unused-parameter -fno-lto")
 
 include_directories(${PROJECT_SOURCE_DIR})
 
@@ -43,6 +43,12 @@ target_link_libraries(${PROJECT_NAME}
     SceIme_stub
     SceIofilemgr_stub
     SceRtc_stub
+    ScePower_stub
+    SceSysmem_stub
+    SceHttp_stub
+    SceNet_stub
+    SceNetCtl_stub
+    SceSsl_stub
     png16
     z
     m

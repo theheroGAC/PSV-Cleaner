@@ -54,30 +54,7 @@ static inline int safe_snprintf(char *buffer, size_t size, const char *format, .
 }
 
 static inline int is_safe_path(const char *path) {
-    if (!path) return 0;
-
-    size_t len = strlen(path);
-    if (len == 0 || len >= MAX_PATH_LENGTH) return 0;
-
-    if (strstr(path, "..") != NULL) return 0;
-    if (strstr(path, "./") != NULL) return 0;
-    if (strstr(path, "/.") != NULL && strstr(path, "/./") == NULL && strstr(path, "/..") == NULL) return 0;
-
-    for (size_t i = 0; i < len; i++) {
-        if (path[i] == '\0') return 0;
-    }
-
-    const char *colon = strchr(path, ':');
-    if (!colon || colon == path) return 0;
-    if (colon - path > 8) return 0;
-
-    const char *invalid_chars = "<>\"|?*";
-    for (size_t i = 0; i < len; i++) {
-        if (strchr(invalid_chars, path[i]) != NULL) return 0;
-    }
-    if (strrchr(path, ':') != colon) return 0;
-
-    return 1;
+    return safetyPathIsValid(path);
 }
 
 typedef enum {
@@ -99,12 +76,15 @@ typedef struct {
     int count;
     int capacity;
     unsigned long long totalSize;
+    unsigned long long *hashes;
+    int hashCapacity;
 } FileList;
 
 typedef struct {
-    char titleId[10];
+    char titleId[48];
     char appName[64];
     unsigned long long tempSize;
+    int isDataPort;
 } AppInfo;
 
 typedef struct {
@@ -114,6 +94,7 @@ typedef struct {
 } AppList;
 
 extern int g_deletedFilesCount;
+extern int g_quarantinedFilesCount;
 
 extern int g_emergencyStop;
 extern int g_operationInProgress;
@@ -128,56 +109,31 @@ extern int g_currentScanItem;
 
 extern int excludePictureFolder;
 extern int excludeVpkFiles;
-extern int excludeVitaDBCache;
 extern int excludeVideoFolder;
 
-extern int cleanVitaShell;
-extern int cleanRetroArch;
-extern int cleanAdrenaline;
-extern int cleanBrowser;
 extern int cleanSystem;
-extern int cleanOrphanedData;
+extern int cleanHomebrewCaches;
 extern int cleanAllAppsTempFiles;
-extern int cleanPkgi;
-extern int cleanAutoplugin;
 extern int cleanCrashDumps;
-
-extern int cleanEasyVpK;
-extern int cleanDaemon;
-extern int cleanVitaGrafix;
-extern int cleanOnemenu;
-extern int cleanPCSX;
-extern int cleanMGBA;
-extern int cleanFlycast;
-extern int cleanShellbat;
-extern int cleanSwitchUser;
-extern int cleanITLS;
-extern int cleanVHBB;
-extern int cleanPSVitaDB;
-extern int cleanDownloadEnabler;
-extern int cleanMoonlight;
-extern int cleanRetroFlow;
-extern int cleanHenkaku;
-extern int cleanPSVshell;
-extern int cleanCheatTools;
-
-extern int cleanThemeCache;
-extern int cleanNotificationCache;
-extern int cleanActivityLog;
-extern int cleanPhotoMusicCache;
-extern int cleanSceShellCache;
-extern int cleanFontCache;
-extern int cleanRegistryTemp;
-extern int cleanNetworkCache;
-extern int cleanLicenseCache;
-extern int cleanOrphanedLicenseFiles;
+extern int cleanEmptyDirs;
+extern int cleanOrphanedData;
 extern int cleanOrphanedDLC;
-extern int cleanOrphanedAddcont;
 extern int cleanEmptyLiveareaBubbles;
-extern int cleanRePatchOrphans;
+
+extern int quarantineMode;
+extern int dryRunMode;
 
 int loadCleanupCounter();
 void saveCleanupCounter(int count);
+
+void normalizeVitaPath(const char *src, char *dst, size_t dstSize);
+int isTempFileExtension(const char *filename);
+int isDryRunEnabled();
+int isQuarantineEnabled();
+int isPathVolumeMounted(const char *path);
+void refreshMountedVolumesCache();
+int safeRemoveOrQuarantineFile(const char *path, unsigned long long size, const char *titleId, int orphanApproved, int allowQuarantine, int *outQuarantined);
+int safeRemoveOrQuarantineDir(const char *path, unsigned long long size, const char *titleId, int orphanApproved, int *outQuarantined);
 
 unsigned long long calculateTempSize();
 unsigned long long calculateTempSizeOptimized();
@@ -190,19 +146,25 @@ void updateSpaceCacheIfNeeded(int currentFrame);
 int getDeletedFilesCount();
 void resetDeletedFilesCount();
 void incrementDeletedFilesCount();
+int getQuarantinedFilesCount();
+void resetQuarantinedFilesCount();
+void incrementQuarantinedFilesCount();
 void deleteRecursive(const char *path);
-void forceDeleteDumpFiles();
-void aggressiveDumpCleanup();
+unsigned long long forceDeleteDumpFiles();
+unsigned long long aggressiveDumpCleanup();
 void clearScanCache();
 
 void getInstalledAppsList(char ***apps, int *count);
+void getAllCleanableAppTargets(char ***targets, int *count);
+int isAppBinaryInstalled(const char *titleId);
+int hasAppMetaBubble(const char *titleId);
 int isAppInstalled(const char *title_id);
 int isTitleIdInstalled(const char *titleId);
 int isSystemDataDirName(const char *dirName);
 int isOlderThanDays(const SceDateTime *mtime, int days);
-void findOrphanedDataDirectories();
-void findOrphanedLicenseDirectories();
-void findOrphanedPatchDirectories();
+unsigned long long findOrphanedDataDirectories();
+unsigned long long findOrphanedLicenseDirectories();
+unsigned long long findOrphanedPatchDirectories();
 unsigned long long calculateOrphanedDataSize();
 
 unsigned long long calculateAllAppsTempFilesSize();
@@ -218,15 +180,16 @@ unsigned long long cleanSingleAppTempFiles(const char *titleId);
 int shouldCleanPath(const char *path);
 
 unsigned long long calculateOrphanedDLCDataSize();
-void findOrphanedDLCData();
+unsigned long long findOrphanedDLCData();
 unsigned long long calculateOrphanedAddcontSize();
-void findOrphanedAddcont();
+unsigned long long findOrphanedAddcont();
 unsigned long long calculateOrphanedLicenseFilesSize();
 unsigned long long calculateOrphanedLicenseDirsSize();
 unsigned long long calculateOrphanedPatchDirsSize();
-void findOrphanedLicenseFiles();
+unsigned long long findOrphanedLicenseFiles();
 unsigned long long calculateEmptyLiveareaBubblesSize();
-void removeEmptyLiveareaBubbles();
+unsigned long long removeEmptyLiveareaBubbles();
+unsigned long long cleanEmptyTempAndDataDirs();
 
 FileList* createFileList();
 void freeFileList(FileList *list);
@@ -273,14 +236,24 @@ typedef enum {
     BG_TASK_TAI_AUDIT = 14,
     BG_TASK_BACKUP_SAVE = 15,
     BG_TASK_BACKUP_DELETE_SAVE = 16,
-    BG_TASK_CLEAN_PREVIEW_SUBSET = 17
+    BG_TASK_CLEAN_PREVIEW_SUBSET = 17,
+    BG_TASK_QUARANTINE_LIST = 18,
+    BG_TASK_QUARANTINE_RESTORE = 19,
+    BG_TASK_QUARANTINE_DELETE = 20,
+    BG_TASK_QUARANTINE_EMPTY = 21,
+    BG_TASK_BACKUP_ALL_SAVES = 22,
+    BG_TASK_SYSDIAG = 23,
+    BG_TASK_TAI_FIX_BROKEN = 24,
+    BG_TASK_ANALYZE_VOLUME_FORCE = 25,
+    BG_TASK_UPDATE_CHECK = 26,
+    BG_TASK_UPDATE_INSTALL = 27
 } BgTask;
 
 extern volatile int g_bgTask;
 extern volatile int g_bgTaskDone;
 extern FileList *g_bgPreviewList;
 extern AppList *g_bgAppList;
-extern char g_bgCleanAppTitleId[16];
+extern char g_bgCleanAppTitleId[64];
 extern volatile unsigned long long g_bgSpaceFreed;
 extern SortMode g_bgSortMode;
 extern char g_bgFileFilter[MAX_FILE_FILTER_LENGTH];
@@ -289,10 +262,13 @@ extern int g_bgCleanSubsetMode;
 extern unsigned long long g_bgVisibleSize;
 extern char g_bgTargetPath[MAX_PATH_LENGTH];
 extern char g_bgTargetTitleId[16];
+extern int g_bgTargetIndex;
 extern int g_bgLargeMinMB;
 extern int g_bgLastActionOk;
 extern char g_bgLastActionMsg[128];
 extern char g_bgActiveModeLabel[32];
+extern volatile int g_bgQuarantinedCount;
+extern volatile int g_bgDryRunWasActive;
 
 void loadSettings();
 void saveSettings();
@@ -331,6 +307,7 @@ typedef struct {
 typedef struct {
     char volume[8];
     int available;
+    int scanned;
     int partial;
     unsigned long long totalSize;
     unsigned long long freeSize;
@@ -352,6 +329,7 @@ extern volatile int g_analyzerDirEntryCount;
 extern volatile int g_analyzerDirTruncated;
 
 void analyzerPrepare();
+void analyzerInvalidateCache();
 void analyzerScanVolume(int index);
 
 extern SmartCleanPlan g_smartCleanPlan;
@@ -420,11 +398,6 @@ extern AppTheme currentTheme;
 
 extern ThemeColors themes[MAX_THEMES];
 
-extern const char* lang_titles_screen[MAX_LANGUAGES][15];
-extern const char* lang_profile_options[MAX_LANGUAGES][6];
-extern const char* lang_ui_text[MAX_LANGUAGES][30];
-
-const char* L(const char* lang_array[][30], int lang_index, int text_index);
 void detectSystemLanguage();
 void setLanguageMode(int mode);
 const char* getLanguageName(int lang);

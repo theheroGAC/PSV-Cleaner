@@ -46,6 +46,7 @@ typedef struct {
     unsigned char certainty;
     unsigned char user_selected;
     unsigned char curated;
+    unsigned char orphan_review;
 } SafetyItem;
 
 typedef struct {
@@ -72,10 +73,12 @@ typedef struct {
 typedef struct {
     unsigned long long filesScanned;
     unsigned long long filesDeleted;
+    unsigned long long filesQuarantined;
     unsigned long long filesSkipped;
     unsigned long long filesFailed;
     unsigned long long bytesRecovered;
     unsigned int elapsedSeconds;
+    int dryRun;
 } CleanReport;
 
 typedef int (*SafetyWhitelistFn)(const char *path, const char *titleId);
@@ -89,6 +92,8 @@ int safetyIsVolumeRoot(const char *path);
 int safetyPathIsValid(const char *path);
 int safetyPathIsCurated(const char *path);
 int safetyPathIsProtected(const char *path);
+int safetyIsProtectedSystemFile(const char *path);
+int safetyCanRemoveDir(const char *path);
 void safetyItemInit(SafetyItem *item, const char *path, unsigned long long size, int orphanHint);
 void safetyItemInitWithTitle(SafetyItem *item, const char *path, unsigned long long size, int orphanHint, const char *titleId);
 void safetyRecompute(SafetyItem *item);

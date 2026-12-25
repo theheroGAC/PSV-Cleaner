@@ -5,6 +5,7 @@
 #include <psp2/rtc.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <ctype.h>
 #include "psv_cleaner_core.h"
@@ -12,6 +13,7 @@
 
 SceRtcTick rtcTick;
 int g_deletedFilesCount = 0;
+int g_quarantinedFilesCount = 0;
 int g_emergencyStop = 0;
 int g_operationInProgress = 0;
 
@@ -20,7 +22,7 @@ ProgressCallback g_progressCallback = NULL;
 static int g_lastProgressPercent = 0;
 
 static void reportProgress(int pct) {
-    g_lastProgressPercent = pct;
+    __atomic_store_n(&g_lastProgressPercent, pct, __ATOMIC_RELEASE);
     if (g_progressCallback) {
         g_progressCallback(pct);
     }
@@ -36,57 +38,23 @@ int g_totalScanItems = 0;
 int g_currentScanItem = 0;
 
 int excludePictureFolder = 1;
-int excludeVpkFiles = 0;
-int excludeVitaDBCache = 0;
+int excludeVpkFiles = 1;
 int excludeVideoFolder = 1;
 
-int cleanVitaShell = 1;
-int cleanRetroArch = 1;
-int cleanAdrenaline = 1;
-int cleanBrowser = 1;
 int cleanSystem = 1;
-int cleanOrphanedData = 0;
-int cleanAllAppsTempFiles = 0;
-int cleanPkgi = 1;
-int cleanAutoplugin = 1;
+int cleanHomebrewCaches = 1;
+int cleanAllAppsTempFiles = 1;
 int cleanCrashDumps = 1;
-
-int cleanEasyVpK = 1;
-int cleanDaemon = 1;
-int cleanVitaGrafix = 1;
-int cleanOnemenu = 1;
-int cleanPCSX = 1;
-int cleanMGBA = 1;
-int cleanFlycast = 1;
-int cleanShellbat = 1;
-int cleanSwitchUser = 1;
-int cleanITLS = 1;
-int cleanVHBB = 1;
-int cleanPSVitaDB = 1;
-int cleanDownloadEnabler = 1;
-int cleanMoonlight = 1;
-int cleanRetroFlow = 1;
-int cleanHenkaku = 1;
-int cleanPSVshell = 1;
-int cleanCheatTools = 1;
-
-int cleanThemeCache = 1;
-int cleanNotificationCache = 1;
-int cleanActivityLog = 1;
-int cleanPhotoMusicCache = 1;
-int cleanSceShellCache = 1;
-int cleanFontCache = 1;
-int cleanRegistryTemp = 1;
-int cleanNetworkCache = 1;
-int cleanLicenseCache = 1;
-int cleanOrphanedLicenseFiles = 0;
+int cleanEmptyDirs = 1;
+int cleanOrphanedData = 0;
 int cleanOrphanedDLC = 0;
-int cleanOrphanedAddcont = 0;
 int cleanEmptyLiveareaBubbles = 0;
-int cleanRePatchOrphans = 0;
+
+int quarantineMode = 1;
+int dryRunMode = 0;
 
 #define CACHE_FILE_PATH "ux0:data/PSV_Cleaner/scan_cache.bin"
-#define CACHE_VERSION 2
+#define CACHE_VERSION 3
 #define CACHE_EXPIRY_HOURS 24
 #define MAX_CACHE_ENTRIES 320
 
@@ -111,7 +79,6 @@ const char *TEMP_PATHS[] = {
     "ux0:log/",
     "ux0:ptmp/",
     "ur0:temp/",
-    "ur0:temp/sqlite/",
     "uma0:temp/",
     "uma0:ptmp/",
     "imc0:temp/",
@@ -145,8 +112,11 @@ const char *TEMP_PATHS[] = {
     "uma0:pkgj/cache/",
 
     "ux0:*.vpk",
+    "ux0:*.pkg",
     "uma0:*.vpk",
+    "uma0:*.pkg",
     "imc0:*.vpk",
+    "imc0:*.pkg",
 
     "ux0:data/retroarch/cache/",
     "ux0:data/retroarch/logs/",
@@ -160,6 +130,10 @@ const char *TEMP_PATHS[] = {
     "ux0:data/EMU4VITAPLUS/cache/",
     "ux0:data/EMU4VITAPLUS/logs/",
     "ux0:data/EMU4VITAPLUS/temp/",
+    "ux0:data/DaedalusX64/logs/",
+    "ux0:data/melonDS/logs/",
+    "ux0:data/scummvm/cache/",
+    "ux0:data/VitaDeploy/temp/",
 
     "ux0:pspemu/temp/",
     "ux0:pspemu/cache/",
@@ -190,7 +164,6 @@ const char *TEMP_PATHS[] = {
     "ux0:data/vitacheat/logs/",
     "ux0:data/rinCheat/logs/",
 
-    "ux0:data/VitaDB/temp.tmp",
     "ux0:data/VitaDB/*.log",
     "ux0:data/VitaDB/*.tmp",
     "ux0:data/VitaDB/cache/",
@@ -205,10 +178,12 @@ const char *TEMP_PATHS[] = {
 
     "ux0:data/net/temp/",
 
-    "ux0:download/",
     "ux0:download/temp/",
-    "ux0:downloads/",
+    "ux0:download/*.tmp",
+    "ux0:download/*.part",
     "ux0:downloads/temp/",
+    "ux0:downloads/*.tmp",
+    "ux0:downloads/*.part",
     "ux0:bgdl/t/",
     "ux0:bgdl/w/",
     "uma0:bgdl/w/",
@@ -221,6 +196,7 @@ const char *TEMP_PATHS[] = {
     "ux0:license/temp/",
     "ux0:patch_temp/",
     "ux0:update_temp/",
+    "ux0:mms/temp/",
     "ux0:SceShell/temp/",
     "ur0:shell/temp/",
     "ux0:registry/temp/",
@@ -277,10 +253,10 @@ const char *TEMP_PATHS[] = {
     "uma0:data/webkit/cache/",
     "uma0:data/webkit/localstorage/temp/",
     "uma0:data/net/temp/",
-    "uma0:download/",
     "uma0:download/temp/",
-    "uma0:downloads/",
+    "uma0:download/*.tmp",
     "uma0:downloads/temp/",
+    "uma0:downloads/*.tmp",
     "uma0:bgdl/t/",
     "uma0:data/pkg/temp/",
     "uma0:package/temp/",
@@ -293,11 +269,8 @@ const char *TEMP_PATHS[] = {
     "ux0:data/*.psp2dmp",
     "ux0:data/crash_dumps/",
     "ux0:data/dumps/",
-    "ux0:data/psp2core",
-    "ux0:data/psp2dmp",
     "ur0:data/psp2core*",
     "ur0:data/*.psp2dmp",
-    "ur0:temp/*.psp2dmp",
 
     "ux0:data/mgba/logs/",
     "uma0:data/mgba/cache/",
@@ -349,13 +322,12 @@ const char *TEMP_PATHS[] = {
 
     "ur0:config/np/",
 
-    "ur0:temp/font/",
     "ux0:data/font/cache/",
     "ux0:data/activity/cache/",
     "ux0:notification/"
 };
 
-const size_t TEMP_PATHS_COUNT = sizeof(TEMP_PATHS)/sizeof(TEMP_PATHS[0]);
+const size_t TEMP_PATHS_COUNT = sizeof(TEMP_PATHS) / sizeof(TEMP_PATHS[0]);
 
 ThemeColors themes[MAX_THEMES] = {
     {
@@ -448,43 +420,6 @@ int currentLanguage = LANGUAGE_EN;
 int languageMode = LANGUAGE_AUTO;
 AppTheme currentTheme = THEME_DARK;
 
-const char* lang_titles_screen[MAX_LANGUAGES][15] = {
-    {"PSV Cleaner", "Temporary Files Cleaner for PS Vita", "Select Cleaning Profile", "Advanced Cleaning Options", "Preview - Files to Delete", "Scanning files...", "CLEANING COMPLETED!", "Great job! Your PS Vita is cleaner!"},
-    {"PSV Cleaner", "Pulizia file temporanei per PS Vita", "Seleziona Profilo", "Opzioni Avanzate", "Anteprima - File da Eliminare", "Scansione file...", "PULIZIA COMPLETATA!", "Ottimo lavoro! La tua PS Vita e piu pulita!"},
-    {"PSV Cleaner", "Limpiador de archivos temporales para PS Vita", "Seleccionar Perfil", "Opciones Avanzadas", "Vista Previa", "Escaneando archivos...", "LIMPIEZA COMPLETADA!", "Buen trabajo! Tu PS Vita esta mas limpia!"},
-    {"PSV Cleaner", "Nettoyeur de fichiers temporaires pour PS Vita", "Choisir un Profil", "Options Avancees", "Apercu", "Analyse des fichiers...", "NETTOYAGE TERMINE!", "Bravo! Votre PS Vita est plus propre!"},
-    {"PSV Cleaner", "Temporaere Dateien-Reiniger fuer PS Vita", "Profil Waehlen", "Erweiterte Optionen", "Vorschau", "Scanne Dateien...", "REINIGUNG ABGESCHLOSSEN!", "Super! Deine PS Vita ist jetzt sauberer!"},
-    {"PSV Cleaner", "Limpador de arquivos temporarios para PS Vita", "Selecionar Perfil", "Opcoes Avancadas", "Previa", "Analisando arquivos...", "LIMPEZA CONCLUIDA!", "Otimo trabalho! Seu PS Vita esta mais limpo!"},
-    {"PSV Cleaner", "PS Vita 一時ファイルクリーナー", "モード選択", "詳細オプション", "プレビュー", "ファイルスキャン中...", "クリーンアップ完了!", "PS Vita がきれいになりました!"}
-};
-
-const char* lang_profile_options[MAX_LANGUAGES][6] = {
-    {"Quick Clean", "Safe cache files only", "Complete Clean", "All temporary files", "Selective Clean", "Choose categories"},
-    {"Pulizia Rapida", "Solo cache sicure", "Pulizia Completa", "Tutti i file temp", "Pulizia Selettiva", "Scegli categorie"},
-    {"Limpieza Rapida", "Solo cache segura", "Limpieza Completa", "Todos temporales", "Limpieza Selectiva", "Elige categorias"},
-    {"Nettoyage Rapide", "Caches surs uniquement", "Nettoyage Complet", "Tous temporaires", "Nettoyage Selectif", "Choisir categories"},
-    {"Schnellreinigung", "Nur sichere Caches", "Komplettreinigung", "Alle Temp-Dateien", "Selektiv", "Kategorien waehlen"},
-    {"Limpeza Rapida", "Apenas cache seguro", "Limpeza Completa", "Todos temporarios", "Limpeza Seletiva", "Escolher categorias"},
-    {"クイッククリーン", "安全なキャッシュのみ", "完全クリーン", "全ての一時ファイル", "選択クリーン", "カテゴリを選択"}
-};
-
-const char* lang_ui_text[MAX_LANGUAGES][30] = {
-    {"System Status:", "Ready for Cleanup", "Controls:", "Change Profile", "Preview & Clean", "Advanced Options", "Exit App", "Space to free:", "Space Freed:", "Files Deleted:", "D-Pad: Navigate | X: Select Profile | O: Exit", "Cleanup #", "No temporary files found!", "System Ready", "Version 1.18"},
-    {"Stato Sistema:", "Pronto per la pulizia", "Controlli:", "Cambia Profilo", "Anteprima & Pulisci", "Opzioni Avanzate", "Esci", "Spazio da liberare:", "Spazio Liberato:", "File Eliminati:", "D-Pad: Naviga | X: Seleziona | O: Esci", "Pulizia #", "Nessun file temporaneo!", "Sistema Pronto", "Versione 1.18"},
-    {"Estado Sistema:", "Listo para limpiar", "Controles:", "Cambiar Perfil", "Vista Previa", "Opciones Avanzadas", "Salir", "Espacio por liberar:", "Espacio Liberado:", "Archivos Borrados:", "D-Pad: Navegar | X: Seleccionar | O: Salir", "Limpieza #", "Sin archivos temporales!", "Sistema Listo", "Version 1.18"},
-    {"Etat Systeme:", "Pret pour nettoyage", "Controles:", "Changer Profil", "Apercu", "Options Avancees", "Quitter", "Espace a liberer:", "Espace Libere:", "Fichiers Supprimes:", "D-Pad: Naviguer | X: Valider | O: Quitter", "Nettoyage #", "Aucun fichier trouve!", "Systeme Pret", "Version 1.18"},
-    {"Systemstatus:", "Bereit zur Reinigung", "Steuerung:", "Profil Wechseln", "Vorschau", "Optionen", "Beenden", "Freizugeben:", "Freier Speicher:", "Geloescht:", "D-Pad: Waehlen | X: OK | O: Beenden", "Reinigung #", "Keine Temp-Dateien!", "System Bereit", "Version 1.18"},
-    {"Estado Sistema:", "Pronto para limpeza", "Controles:", "Mudar Perfil", "Previa", "Opcoes Avancadas", "Sair", "Espaco a liberar:", "Espaco Liberado:", "Excluidos:", "D-Pad: Navegar | X: Selecionar | O: Sair", "Limpeza #", "Nenhum arquivo!", "Sistema Pronto", "Version 1.18"},
-    {"システム状態:", "準備完了", "操作:", "モード変更", "プレビュー", "詳細設定", "終了", "解放容量:", "解放済み:", "削除数:", "十字キー: 移動 | X: 決定 | O: 終了", "回数 #", "ファイルなし", "準備完了", "Version 1.18"}
-};
-
-const char* L(const char* lang_array[][30], int lang_index, int text_index) {
-    if (lang_index >= 0 && lang_index < MAX_LANGUAGES) {
-        return lang_array[lang_index][text_index];
-    }
-    return lang_array[0][text_index];
-}
-
 static int mapSystemLang(int sysLang) {
     switch (sysLang) {
         case SCE_SYSTEM_PARAM_LANG_ITALIAN: return LANGUAGE_IT;
@@ -532,7 +467,7 @@ const char* getLanguageName(int lang) {
 }
 
 void setTheme(AppTheme theme) {
-    if ((int)theme < 0 || (int)theme >= MAX_THEMES) theme = THEME_DARK;
+    if ((unsigned int)theme >= (unsigned int)MAX_THEMES) theme = THEME_DARK;
     currentTheme = theme;
 }
 
@@ -553,8 +488,53 @@ void applyThemeColors(ThemeColors* colors) {
     *colors = themes[idx];
 }
 
+void normalizeVitaPath(const char *src, char *dst, size_t dstSize) {
+    if (!dst || dstSize == 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+
+    const char *colon = strchr(src, ':');
+    if (colon && colon[1] == '/') {
+        size_t pLen = (size_t)(colon - src) + 1;
+        if (pLen < dstSize) {
+            memcpy(dst, src, pLen);
+            snprintf(dst + pLen, dstSize - pLen, "%s", colon + 2);
+            return;
+        }
+    }
+    safe_strncpy(dst, src, dstSize);
+}
+
+int isDryRunEnabled() {
+    return __atomic_load_n(&dryRunMode, __ATOMIC_ACQUIRE) != 0;
+}
+
+int isQuarantineEnabled() {
+    return __atomic_load_n(&quarantineMode, __ATOMIC_ACQUIRE) != 0;
+}
+
 int getDeletedFilesCount() {
-    return g_deletedFilesCount;
+    return __atomic_load_n(&g_deletedFilesCount, __ATOMIC_ACQUIRE);
+}
+
+void resetDeletedFilesCount() {
+    __atomic_store_n(&g_deletedFilesCount, 0, __ATOMIC_RELEASE);
+}
+
+void incrementDeletedFilesCount() {
+    __atomic_add_fetch(&g_deletedFilesCount, 1, __ATOMIC_ACQ_REL);
+}
+
+int getQuarantinedFilesCount() {
+    return __atomic_load_n(&g_quarantinedFilesCount, __ATOMIC_ACQUIRE);
+}
+
+void resetQuarantinedFilesCount() {
+    __atomic_store_n(&g_quarantinedFilesCount, 0, __ATOMIC_RELEASE);
+}
+
+void incrementQuarantinedFilesCount() {
+    __atomic_add_fetch(&g_quarantinedFilesCount, 1, __ATOMIC_ACQ_REL);
 }
 
 int loadCleanupCounter() {
@@ -577,83 +557,79 @@ void saveCleanupCounter(int count) {
 }
 
 void initEmergencyStop() {
-    g_emergencyStop = 0;
-    g_operationInProgress = 0;
+    __atomic_store_n(&g_emergencyStop, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_operationInProgress, 0, __ATOMIC_RELEASE);
 }
 
 void startOperation() {
-    g_operationInProgress = 1;
-    g_emergencyStop = 0;
-    g_lastProgressPercent = 0;
+    __atomic_store_n(&g_operationInProgress, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_emergencyStop, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_lastProgressPercent, 0, __ATOMIC_RELEASE);
     resetDeletedFilesCount();
+    resetQuarantinedFilesCount();
     resetScanProgress();
     safetySetUserConfirmed(1);
 }
 
-void incrementDeletedFilesCount() {
-    g_deletedFilesCount++;
-}
-
 void endOperation() {
-    g_operationInProgress = 0;
-    g_emergencyStop = 0;
+    __atomic_store_n(&g_operationInProgress, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_emergencyStop, 0, __ATOMIC_RELEASE);
     safetySetUserConfirmed(0);
 }
 
 void requestEmergencyStop() {
-    g_emergencyStop = 1;
+    __atomic_store_n(&g_emergencyStop, 1, __ATOMIC_RELEASE);
 }
 
 int isEmergencyStopRequested() {
-    return g_emergencyStop;
+    return __atomic_load_n(&g_emergencyStop, __ATOMIC_ACQUIRE);
 }
 
 int isOperationInProgress() {
-    return g_operationInProgress;
+    return __atomic_load_n(&g_operationInProgress, __ATOMIC_ACQUIRE);
 }
 
 void cleanupAfterEmergencyStop() {
-    g_emergencyStop = 0;
-    g_operationInProgress = 0;
+    __atomic_store_n(&g_emergencyStop, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_operationInProgress, 0, __ATOMIC_RELEASE);
     invalidateSpaceCache();
     clearScanCache();
     resetDeletedFilesCount();
+    resetQuarantinedFilesCount();
     resetScanProgress();
     sceKernelDelayThread(200 * 1000);
 }
 
 void initScanProgress(int totalItems) {
-    g_totalScanItems = totalItems;
-    g_currentScanItem = 0;
-    g_scanProgress = 0;
+    __atomic_store_n(&g_totalScanItems, totalItems, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_currentScanItem, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_scanProgress, 0, __ATOMIC_RELEASE);
 }
 
 void updateScanProgress(int currentItem) {
-    g_currentScanItem = currentItem;
-    if (g_totalScanItems > 0) {
-        g_scanProgress = (g_currentScanItem * 100) / g_totalScanItems;
-    } else {
-        g_scanProgress = 0;
+    __atomic_store_n(&g_currentScanItem, currentItem, __ATOMIC_RELEASE);
+    int total = __atomic_load_n(&g_totalScanItems, __ATOMIC_ACQUIRE);
+    int pct = 0;
+    if (total > 0) {
+        pct = (currentItem * 100) / total;
+        if (pct > 100) pct = 100;
     }
-    reportProgress(g_scanProgress);
+    __atomic_store_n(&g_scanProgress, pct, __ATOMIC_RELEASE);
+    reportProgress(pct);
 }
 
 int getScanProgress() {
-    return g_scanProgress;
+    return __atomic_load_n(&g_scanProgress, __ATOMIC_ACQUIRE);
 }
 
 int getLastProgressPercent() {
-    return g_lastProgressPercent;
+    return __atomic_load_n(&g_lastProgressPercent, __ATOMIC_ACQUIRE);
 }
 
 void resetScanProgress() {
-    g_scanProgress = 0;
-    g_currentScanItem = 0;
-    g_totalScanItems = 0;
-}
-
-void resetDeletedFilesCount() {
-    g_deletedFilesCount = 0;
+    __atomic_store_n(&g_scanProgress, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_currentScanItem, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_totalScanItems, 0, __ATOMIC_RELEASE);
 }
 
 void getCurrentTime(SceDateTime* dt) {
@@ -688,7 +664,7 @@ ScanCache* loadScanCache() {
     int readSize = sceIoRead(fd, cache, sizeof(ScanCache));
     sceIoClose(fd);
 
-    if (readSize != sizeof(ScanCache) || cache->version != CACHE_VERSION || isCacheExpired(&cache->created)) {
+    if (readSize != (int)sizeof(ScanCache) || cache->version != CACHE_VERSION || isCacheExpired(&cache->created)) {
         free(cache);
         return NULL;
     }
@@ -780,6 +756,102 @@ static int splitPatternDirFile(const char *pattern, char *dirOut, size_t dirSize
     return globOut[0] != '\0';
 }
 
+static int s_volMounted[4] = {1, 1, 0, 0};
+static int s_volCacheInit = 0;
+
+void refreshMountedVolumesCache() {
+    const char *vols[4] = {"ux0:", "ur0:", "uma0:", "imc0:"};
+    for (int i = 0; i < 4; i++) {
+        SceIoStat st;
+        s_volMounted[i] = (sceIoGetstat(vols[i], &st) >= 0) ? 1 : 0;
+    }
+    s_volCacheInit = 1;
+}
+
+int isPathVolumeMounted(const char *path) {
+    if (!path || !path[0]) return 0;
+    if (!s_volCacheInit) refreshMountedVolumesCache();
+    if (strncasecmp(path, "ux0:", 4) == 0) return s_volMounted[0];
+    if (strncasecmp(path, "ur0:", 4) == 0) return s_volMounted[1];
+    if (strncasecmp(path, "uma0:", 5) == 0) return s_volMounted[2];
+    if (strncasecmp(path, "imc0:", 5) == 0) return s_volMounted[3];
+    return 1;
+}
+
+int safeRemoveOrQuarantineFile(const char *path, unsigned long long size, const char *titleId, int orphanApproved, int allowQuarantine, int *outQuarantined) {
+    if (outQuarantined) *outQuarantined = 0;
+    if (!path || whitelistCheck(path, titleId)) return 0;
+
+    SafetyItem item;
+    char reason[SAFETY_MAX_REASON];
+    safetyItemInitWithTitle(&item, path, size,
+                            orphanApproved ? SAFETY_ORPHAN_CERTAIN : SAFETY_ORPHAN_NONE,
+                            titleId);
+    item.user_selected = 1;
+    safetyRecompute(&item);
+
+    if (!safetyVerifyDelete(&item, reason, sizeof(reason))) {
+        sessionLogEntry("SKIP", path, size, reason);
+        return 0;
+    }
+
+    if (isDryRunEnabled()) {
+        incrementDeletedFilesCount();
+        sessionLogEntry("DRY-RUN", path, size, item.reason);
+        return 1;
+    }
+
+    if (allowQuarantine && isQuarantineEnabled() && size <= QUARANTINE_MAX_ITEM_BYTES &&
+        strncasecmp(path, "ux0:", 4) == 0 &&
+        strncasecmp(path, "ux0:data/PSV_Cleaner/", 21) != 0) {
+        if (quarantineMoveItem(path, size, 0)) {
+            if (outQuarantined) *outQuarantined = 1;
+            incrementQuarantinedFilesCount();
+            incrementDeletedFilesCount();
+            sessionLogEntry("QUARANTINE", path, size, item.reason);
+            return 1;
+        }
+    }
+
+    if (sceIoRemove(path) >= 0) {
+        incrementDeletedFilesCount();
+        sessionLogEntry("DELETE", path, size, item.reason);
+        return 1;
+    }
+
+    sessionLogEntry("FAIL", path, size, "io remove failed");
+    return 0;
+}
+
+int safeRemoveOrQuarantineDir(const char *path, unsigned long long size, const char *titleId, int orphanApproved, int *outQuarantined) {
+    if (outQuarantined) *outQuarantined = 0;
+    if (!path || isDryRunEnabled() || !isQuarantineEnabled()) return 0;
+    if (!safetyCanRemoveDir(path)) return 0;
+    if (size == 0 || size > QUARANTINE_MAX_ITEM_BYTES) return 0;
+    if (strncasecmp(path, "ux0:", 4) != 0 || strncasecmp(path, "ux0:data/PSV_Cleaner/", 21) == 0) return 0;
+    if (whitelistCheck(path, titleId)) return 0;
+
+    SafetyItem item;
+    char reason[SAFETY_MAX_REASON];
+    safetyItemInitWithTitle(&item, path, size,
+                            orphanApproved ? SAFETY_ORPHAN_CERTAIN : SAFETY_ORPHAN_NONE,
+                            titleId);
+    item.user_selected = 1;
+    safetyRecompute(&item);
+
+    if (!safetyVerifyDelete(&item, reason, sizeof(reason))) return 0;
+
+    if (quarantineMoveItem(path, size, 1)) {
+        if (outQuarantined) *outQuarantined = 1;
+        incrementQuarantinedFilesCount();
+        incrementDeletedFilesCount();
+        sessionLogEntry("QUARANTINE_DIR", path, size, item.reason);
+        return 1;
+    }
+
+    return 0;
+}
+
 static unsigned long long calculatePatternSize(const char *pattern) {
     char dirPath[MAX_PATH_LENGTH];
     char fileGlob[MAX_FILENAME_LENGTH];
@@ -808,15 +880,16 @@ static unsigned long long calculatePatternSize(const char *pattern) {
     return total;
 }
 
-static void deletePatternFiles(const char *pattern) {
+static unsigned long long deletePatternFiles(const char *pattern) {
     char dirPath[MAX_PATH_LENGTH];
     char fileGlob[MAX_FILENAME_LENGTH];
-    if (!splitPatternDirFile(pattern, dirPath, sizeof(dirPath), fileGlob, sizeof(fileGlob))) return;
+    if (!splitPatternDirFile(pattern, dirPath, sizeof(dirPath), fileGlob, sizeof(fileGlob))) return 0;
 
     SceUID dfd = sceIoDopen(dirPath);
-    if (dfd < 0) return;
+    if (dfd < 0) return 0;
 
     char **matches = NULL;
+    unsigned long long *sizes = NULL;
     int count = 0, cap = 0;
     SceIoDirent dir;
     memset(&dir, 0, sizeof(dir));
@@ -828,15 +901,23 @@ static void deletePatternFiles(const char *pattern) {
         if (count >= cap) {
             int nc = cap ? cap * 2 : 16;
             char **nm = (char **)realloc(matches, sizeof(char *) * nc);
-            if (!nm) break;
+            unsigned long long *ns = (unsigned long long *)realloc(sizes, sizeof(unsigned long long) * nc);
+            if (!nm || !ns) {
+                if (nm) matches = nm;
+                if (ns) sizes = ns;
+                break;
+            }
             matches = nm;
+            sizes = ns;
             cap = nc;
         }
         matches[count] = strdup(dir.d_name);
+        sizes[count] = (unsigned long long)dir.d_stat.st_size;
         if (matches[count]) count++;
     }
     sceIoDclose(dfd);
 
+    unsigned long long freed = 0;
     for (int i = 0; i < count; i++) {
         if (!isEmergencyStopRequested()) {
             char fullPath[MAX_PATH_LENGTH];
@@ -844,21 +925,17 @@ static void deletePatternFiles(const char *pattern) {
 
             if (!whitelistCheck(fullPath, NULL) &&
                 !(excludeVpkFiles && (safetyMatchWildcard("*.vpk", matches[i]) || safetyMatchWildcard("*.pkg", matches[i])))) {
-                SafetyItem item;
-                char reason[SAFETY_MAX_REASON];
-                safetyItemInit(&item, fullPath, 0, SAFETY_ORPHAN_NONE);
-                item.user_selected = 1;
-                safetyRecompute(&item);
-                if (safetyVerifyDelete(&item, reason, sizeof(reason))) {
-                    if (sceIoRemove(fullPath) >= 0) {
-                        g_deletedFilesCount++;
-                    }
+                int q = 0;
+                if (safeRemoveOrQuarantineFile(fullPath, sizes[i], NULL, 0, 0, &q)) {
+                    freed += sizes[i];
                 }
             }
         }
         free(matches[i]);
     }
     if (matches) free(matches);
+    if (sizes) free(sizes);
+    return freed;
 }
 
 static void scanPatternForPreview(FileList *list, const char *pattern) {
@@ -917,10 +994,11 @@ void clearScanCache() {
     sceIoRemove(CACHE_FILE_PATH);
 }
 
-void forceDeleteDumpFiles() {
+static unsigned long long deleteRecursiveInternal(const char *path, int orphanApproved, const char *titleId, int allowQuarantine);
+
+unsigned long long forceDeleteDumpFiles() {
+    unsigned long long freed = 0;
     const char* dumpPatterns[] = {
-        "ux0:data/psp2core",
-        "ux0:data/psp2dmp",
         "ux0:data/psp2core*",
         "ux0:data/psp2dmp*",
         "ux0:data/*.psp2core",
@@ -931,17 +1009,9 @@ void forceDeleteDumpFiles() {
     };
 
     for (size_t i = 0; i < sizeof(dumpPatterns) / sizeof(dumpPatterns[0]); i++) {
-        if (strchr(dumpPatterns[i], '*') != NULL) {
-            deletePatternFiles(dumpPatterns[i]);
-        } else if (!whitelistCheck(dumpPatterns[i], NULL)) {
-            for (int attempt = 0; attempt < 2; attempt++) {
-                if (sceIoRemove(dumpPatterns[i]) >= 0) {
-                    g_deletedFilesCount++;
-                    break;
-                }
-                sceKernelDelayThread(50 * 1000);
-            }
-        }
+        if (isEmergencyStopRequested()) break;
+        if (!isPathVolumeMounted(dumpPatterns[i])) continue;
+        freed += deletePatternFiles(dumpPatterns[i]);
     }
 
     const char* dumpDirs[] = {
@@ -952,13 +1022,17 @@ void forceDeleteDumpFiles() {
     };
 
     for (size_t i = 0; i < sizeof(dumpDirs) / sizeof(dumpDirs[0]); i++) {
+        if (isEmergencyStopRequested()) break;
+        if (!isPathVolumeMounted(dumpDirs[i])) continue;
         if (!whitelistCheck(dumpDirs[i], NULL)) {
-            deleteRecursive(dumpDirs[i]);
+            freed += deleteRecursiveInternal(dumpDirs[i], 0, NULL, 0);
         }
     }
+    return freed;
 }
 
-void aggressiveDumpCleanup() {
+unsigned long long aggressiveDumpCleanup() {
+    unsigned long long freed = 0;
     const char* searchPaths[] = {
         "ux0:data/",
         "ux0:temp/",
@@ -974,65 +1048,124 @@ void aggressiveDumpCleanup() {
 
     for (size_t path = 0; path < sizeof(searchPaths) / sizeof(searchPaths[0]); path++) {
         if (isEmergencyStopRequested()) break;
+        if (!isPathVolumeMounted(searchPaths[path])) continue;
         SceUID dfd = sceIoDopen(searchPaths[path]);
         if (dfd >= 0) {
+            char **matches = NULL;
+            unsigned long long *sizes = NULL;
+            int count = 0, cap = 0;
             SceIoDirent dir;
             memset(&dir, 0, sizeof(SceIoDirent));
 
             while (sceIoDread(dfd, &dir) > 0) {
-                if (isEmergencyStopRequested()) break;
                 if (SCE_S_ISDIR(dir.d_stat.st_mode)) continue;
                 if (!safetyIsDumpFileName(dir.d_name)) continue;
 
-                char fullPath[MAX_PATH_LENGTH];
-                safe_snprintf(fullPath, sizeof(fullPath), "%s%s", searchPaths[path], dir.d_name);
-                if (whitelistCheck(fullPath, NULL)) continue;
-
-                for (int attempt = 0; attempt < 3; attempt++) {
-                    if (sceIoRemove(fullPath) >= 0) {
-                        g_deletedFilesCount++;
+                if (count >= cap) {
+                    int nc = cap ? cap * 2 : 16;
+                    char **nm = (char **)realloc(matches, sizeof(char *) * nc);
+                    unsigned long long *ns = (unsigned long long *)realloc(sizes, sizeof(unsigned long long) * nc);
+                    if (!nm || !ns) {
+                        if (nm) matches = nm;
+                        if (ns) sizes = ns;
                         break;
                     }
-                    sceKernelDelayThread(100 * 1000);
+                    matches = nm;
+                    sizes = ns;
+                    cap = nc;
                 }
+                matches[count] = strdup(dir.d_name);
+                sizes[count] = (unsigned long long)dir.d_stat.st_size;
+                if (matches[count]) count++;
             }
             sceIoDclose(dfd);
+
+            for (int i = 0; i < count; i++) {
+                if (!isEmergencyStopRequested()) {
+                    char fullPath[MAX_PATH_LENGTH];
+                    safe_snprintf(fullPath, sizeof(fullPath), "%s%s", searchPaths[path], matches[i]);
+                    int q = 0;
+                    if (safeRemoveOrQuarantineFile(fullPath, sizes[i], NULL, 0, 0, &q)) {
+                        freed += sizes[i];
+                    }
+                }
+                free(matches[i]);
+            }
+            if (matches) free(matches);
+            if (sizes) free(sizes);
         }
     }
+    return freed;
 }
 
-void cleanupVpkFiles() {
+static unsigned long long cleanupVpkFiles() {
+    unsigned long long freed = 0;
     const char *roots[] = {"ux0:/", "uma0:/", "imc0:/"};
 
+    quarantineBeginBatch();
     for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
         if (isEmergencyStopRequested()) break;
+        if (!isPathVolumeMounted(roots[r])) continue;
         SceUID dfd = sceIoDopen(roots[r]);
         if (dfd >= 0) {
+            char **matches = NULL;
+            unsigned long long *sizes = NULL;
+            int count = 0, cap = 0;
             SceIoDirent dir;
             memset(&dir, 0, sizeof(SceIoDirent));
 
             while (sceIoDread(dfd, &dir) > 0) {
                 if (SCE_S_ISDIR(dir.d_stat.st_mode)) continue;
-
                 char* filename = dir.d_name;
                 int len = (int)strlen(filename);
                 if (len > 4 && (strcasecmp(filename + len - 4, ".vpk") == 0 || strcasecmp(filename + len - 4, ".pkg") == 0)) {
-                    char fullPath[512];
-                    snprintf(fullPath, sizeof(fullPath), "%s%s", roots[r], filename);
-                    if (whitelistCheck(fullPath, NULL)) continue;
-
-                    if (sceIoRemove(fullPath) >= 0) {
-                        g_deletedFilesCount++;
+                    if (count >= cap) {
+                        int nc = cap ? cap * 2 : 16;
+                        char **nm = (char **)realloc(matches, sizeof(char *) * nc);
+                        unsigned long long *ns = (unsigned long long *)realloc(sizes, sizeof(unsigned long long) * nc);
+                        if (!nm || !ns) {
+                            if (nm) matches = nm;
+                            if (ns) sizes = ns;
+                            break;
+                        }
+                        matches = nm;
+                        sizes = ns;
+                        cap = nc;
                     }
+                    matches[count] = strdup(filename);
+                    sizes[count] = (unsigned long long)dir.d_stat.st_size;
+                    if (matches[count]) count++;
                 }
             }
             sceIoDclose(dfd);
+
+            for (int i = 0; i < count; i++) {
+                if (!isEmergencyStopRequested()) {
+                    char fullPath[512];
+                    snprintf(fullPath, sizeof(fullPath), "%s%s", roots[r], matches[i]);
+                    int q = 0;
+                    if (safeRemoveOrQuarantineFile(fullPath, sizes[i], NULL, 0, 1, &q)) {
+                        freed += sizes[i];
+                    }
+                }
+                free(matches[i]);
+            }
+            if (matches) free(matches);
+            if (sizes) free(sizes);
         }
     }
+    quarantineEndBatch();
+    return freed;
 }
 
 typedef struct {
-    char **names;
+    char *name;
+    int isDir;
+    unsigned long long size;
+} DirEntryItem;
+
+typedef struct {
+    DirEntryItem *items;
     int count;
     int capacity;
 } DirEntries;
@@ -1050,14 +1183,16 @@ static int collectDirEntries(const char *path, DirEntries *entries) {
 
         if (entries->count >= entries->capacity) {
             int newCap = entries->capacity ? entries->capacity * 2 : 64;
-            char **newNames = (char**)realloc(entries->names, sizeof(char*) * newCap);
-            if (!newNames) break;
-            entries->names = newNames;
+            DirEntryItem *newItems = (DirEntryItem *)realloc(entries->items, sizeof(DirEntryItem) * newCap);
+            if (!newItems) break;
+            entries->items = newItems;
             entries->capacity = newCap;
         }
 
-        entries->names[entries->count] = strdup(dir.d_name);
-        if (entries->names[entries->count]) {
+        entries->items[entries->count].name = strdup(dir.d_name);
+        if (entries->items[entries->count].name) {
+            entries->items[entries->count].isDir = SCE_S_ISDIR(dir.d_stat.st_mode);
+            entries->items[entries->count].size = (unsigned long long)dir.d_stat.st_size;
             entries->count++;
         }
     }
@@ -1065,121 +1200,153 @@ static int collectDirEntries(const char *path, DirEntries *entries) {
     return 1;
 }
 
-static void deleteRecursiveInternal(const char *path, int orphanApproved, const char *titleId);
-
 void deleteRecursive(const char *path) {
-    deleteRecursiveInternal(path, 0, NULL);
+    deleteRecursiveInternal(path, 0, NULL, 0);
 }
 
-static int canDeletePath(const char *path, int orphanApproved, const char *titleId, unsigned long long size) {
-    SafetyItem item;
-    char reason[SAFETY_MAX_REASON];
-
-    safetyItemInitWithTitle(&item, path, size,
-                            orphanApproved ? SAFETY_ORPHAN_CERTAIN : SAFETY_ORPHAN_NONE,
-                            titleId);
-    item.user_selected = 1;
-    safetyRecompute(&item);
-
-    return safetyVerifyDelete(&item, reason, sizeof(reason));
-}
-
-static void deleteRecursiveInternal(const char *path, int orphanApproved, const char *titleId) {
-    if (isEmergencyStopRequested()) return;
-    if (whitelistCheck(path, titleId)) return;
+static unsigned long long deleteRecursiveInternal(const char *path, int orphanApproved, const char *titleId, int allowQuarantine) {
+    if (isEmergencyStopRequested()) return 0;
+    if (!isPathVolumeMounted(path) || whitelistCheck(path, titleId)) return 0;
 
     DirEntries entries;
     memset(&entries, 0, sizeof(entries));
 
     if (!collectDirEntries(path, &entries)) {
-        if (canDeletePath(path, orphanApproved, titleId, 0)) {
-            if (sceIoRemove(path) >= 0) {
-                g_deletedFilesCount++;
-            }
+        SceIoStat st;
+        unsigned long long sz = 0;
+        if (sceIoGetstat(path, &st) >= 0 && !SCE_S_ISDIR(st.st_mode)) {
+            sz = (unsigned long long)st.st_size;
+        } else {
+            return 0;
         }
-        return;
+        int q = 0;
+        if (safeRemoveOrQuarantineFile(path, sz, titleId, orphanApproved, allowQuarantine, &q)) {
+            return sz;
+        }
+        return 0;
     }
 
-    for (int i = 0; i < entries.count; i++) {
-        if (isEmergencyStopRequested()) break;
+    unsigned long long freed = 0;
+    int allChildrenHandled = 1;
+    char newPath[MAX_PATH_LENGTH];
+    size_t pathLen = strlen(path);
+    const char *sep = (pathLen > 0 && path[pathLen - 1] == '/') ? "" : "/";
 
-        char *newPath = malloc(MAX_PATH_LENGTH);
-        if (!newPath) {
-            free(entries.names[i]);
+    for (int i = 0; i < entries.count; i++) {
+        if (isEmergencyStopRequested()) {
+            allChildrenHandled = 0;
+            free(entries.items[i].name);
             continue;
         }
 
-        snprintf(newPath, MAX_PATH_LENGTH, "%s%s%s", path,
-                 (path[strlen(path)-1] == '/') ? "" : "/",
-                 entries.names[i]);
+        snprintf(newPath, sizeof(newPath), "%s%s%s", path, sep, entries.items[i].name);
 
-        SceIoStat st;
-        if (sceIoGetstat(newPath, &st) >= 0) {
-            if (SCE_S_ISDIR(st.st_mode)) {
-                deleteRecursiveInternal(newPath, orphanApproved, titleId);
-                sceIoRmdir(newPath);
-            } else {
-                if (canDeletePath(newPath, orphanApproved, titleId, (unsigned long long)st.st_size)) {
-                    if (sceIoRemove(newPath) >= 0) {
-                        g_deletedFilesCount++;
-                    }
+        if (whitelistCheck(newPath, titleId)) {
+            allChildrenHandled = 0;
+        } else if (entries.items[i].isDir) {
+            int qDir = 0;
+            if (allowQuarantine && isQuarantineEnabled() && !isDryRunEnabled() && safetyCanRemoveDir(newPath) &&
+                strncasecmp(newPath, "ux0:", 4) == 0 &&
+                strncasecmp(newPath, "ux0:data/PSV_Cleaner/", 21) != 0) {
+                unsigned long long dirSize = calculateTempSizeRecursive(newPath);
+                if (safeRemoveOrQuarantineDir(newPath, dirSize, titleId, orphanApproved, &qDir)) {
+                    freed += dirSize;
                 }
+            }
+            if (!qDir) {
+                freed += deleteRecursiveInternal(newPath, orphanApproved, titleId, allowQuarantine);
+            }
+        } else {
+            int q = 0;
+            if (safeRemoveOrQuarantineFile(newPath, entries.items[i].size, titleId, orphanApproved, allowQuarantine, &q)) {
+                freed += entries.items[i].size;
+            } else {
+                allChildrenHandled = 0;
             }
         }
 
-        free(newPath);
-        free(entries.names[i]);
+        free(entries.items[i].name);
 
-        if ((i & 63) == 63) {
-            sceKernelDelayThread(1000);
+        if ((i & 255) == 255) {
+            sceKernelDelayThread(500);
         }
     }
 
-    free(entries.names);
-    sceIoRmdir(path);
+    if (entries.items) free(entries.items);
+
+    if (allChildrenHandled && !isDryRunEnabled() && safetyCanRemoveDir(path) && !whitelistCheck(path, titleId)) {
+        sceIoRmdir(path);
+    }
+
+    return freed;
 }
 
 unsigned long long calculateTempSizeRecursive(const char *path) {
-    if (whitelistCheck(path, NULL)) return 0;
+    if (!path || !isPathVolumeMounted(path) || whitelistCheck(path, NULL)) return 0;
+
+    typedef struct {
+        char path[MAX_PATH_LENGTH];
+    } SizeSlot;
+
+    int cap = 256;
+    int top = 0;
+    SizeSlot *stack = (SizeSlot *)malloc(sizeof(SizeSlot) * cap);
+    if (!stack) return 0;
+
+    safe_strncpy(stack[top++].path, path, MAX_PATH_LENGTH);
 
     unsigned long long total = 0;
-    SceUID dfd = sceIoDopen(path);
-    if (dfd >= 0) {
-        SceIoDirent *dir = malloc(sizeof(SceIoDirent));
-        if (!dir) {
-            sceIoDclose(dfd);
-            return 0;
+    SceIoDirent dir;
+    char child[MAX_PATH_LENGTH];
+
+    while (top > 0) {
+        if (isEmergencyStopRequested()) break;
+        top--;
+        char cur[MAX_PATH_LENGTH];
+        safe_strncpy(cur, stack[top].path, sizeof(cur));
+
+        if (whitelistCheck(cur, NULL)) continue;
+
+        SceUID dfd = sceIoDopen(cur);
+        if (dfd < 0) {
+            SceIoStat stat;
+            if (sceIoGetstat(cur, &stat) >= 0 && SCE_S_ISREG(stat.st_mode)) {
+                total += (unsigned long long)stat.st_size;
+            }
+            continue;
         }
 
-        while (sceIoDread(dfd, dir) > 0) {
-            if (strcmp(dir->d_name, ".") == 0 || strcmp(dir->d_name, "..") == 0)
-                continue;
+        size_t curLen = strlen(cur);
+        const char *sep = (curLen > 0 && (cur[curLen - 1] == '/' || cur[curLen - 1] == ':')) ? "" : "/";
+        memset(&dir, 0, sizeof(dir));
 
-            char *newPath = malloc(MAX_PATH_LENGTH);
-            if (!newPath) continue;
+        while (sceIoDread(dfd, &dir) > 0) {
+            if (strcmp(dir.d_name, ".") == 0 || strcmp(dir.d_name, "..") == 0) continue;
+            safe_snprintf(child, sizeof(child), "%s%s%s", cur, sep, dir.d_name);
+            if (whitelistCheck(child, NULL)) continue;
 
-            snprintf(newPath, MAX_PATH_LENGTH, "%s%s%s", path,
-                     (path[strlen(path)-1] == '/') ? "" : "/",
-                     dir->d_name);
-
-            if (SCE_S_ISDIR(dir->d_stat.st_mode)) {
-                total += calculateTempSizeRecursive(newPath);
-            } else if (!whitelistCheck(newPath, NULL)) {
-                total += dir->d_stat.st_size;
+            if (SCE_S_ISDIR(dir.d_stat.st_mode)) {
+                if (top >= cap) {
+                    if (cap < 8192) {
+                        int nc = cap * 2;
+                        SizeSlot *ns = (SizeSlot *)realloc(stack, sizeof(SizeSlot) * nc);
+                        if (ns) {
+                            stack = ns;
+                            cap = nc;
+                        }
+                    }
+                }
+                if (top < cap) {
+                    safe_strncpy(stack[top++].path, child, MAX_PATH_LENGTH);
+                }
+            } else {
+                total += (unsigned long long)dir.d_stat.st_size;
             }
-            free(newPath);
         }
         sceIoDclose(dfd);
-        free(dir);
-    } else {
-        SceIoStat stat;
-        if (sceIoGetstat(path, &stat) >= 0) {
-            if (SCE_S_ISREG(stat.st_mode)) {
-                total += stat.st_size;
-            }
-        }
     }
 
+    free(stack);
     return total;
 }
 
@@ -1205,69 +1372,40 @@ void updateSpaceCacheIfNeeded(int currentFrame) {
 }
 
 int shouldCleanPath(const char *path) {
-    if (!path || whitelistCheck(path, NULL)) return 0;
+    if (!path || !isPathVolumeMounted(path) || whitelistCheck(path, NULL)) return 0;
 
     if (excludePictureFolder && (strncasecmp(path, "ux0:picture/", 12) == 0 || strncasecmp(path, "ux0:photo/", 10) == 0)) return 0;
     if (excludeVideoFolder && strncasecmp(path, "ux0:video/", 10) == 0) return 0;
     if (excludeVpkFiles && (strstr(path, ".vpk") != NULL || strstr(path, ".pkg") != NULL)) return 0;
-
-    if (strncasecmp(path, "ux0:data/VitaDB/", 16) == 0 ||
-        strncasecmp(path, "ux0:vdb_data/", 13) == 0 ||
-        strncasecmp(path, "ux0:data/vdb_vpk/", 17) == 0 ||
-        strncasecmp(path, "ux0:data/PSVitaDB/", 18) == 0 ||
-        strncasecmp(path, "uma0:data/PSVitaDB/", 19) == 0) {
-        if (excludeVitaDBCache) return 0;
-        return cleanPSVitaDB;
-    }
-
-    if (strstr(path, "VitaShell/")) return cleanVitaShell;
-    if (strstr(path, "pkgi/") || strstr(path, "pkgj/")) return cleanPkgi;
-    if (strstr(path, "retroarch/") || strstr(path, "emu4vita/") || strstr(path, "emu4vitaplus/") || strstr(path, "EMU4VITA/") || strstr(path, "EMU4VITAPLUS/")) return cleanRetroArch;
-    if (strstr(path, "Adrenaline/") || strstr(path, "pspemu/")) return cleanAdrenaline;
-    if (strstr(path, "browser/") || strstr(path, "webkit/")) return cleanBrowser;
-
-    if (strstr(path, "EasyVPK/")) return cleanEasyVpK;
-    if (strstr(path, "DAEMON/")) return cleanDaemon;
-    if (strstr(path, "VitaGrafix/")) return cleanVitaGrafix;
-    if (strstr(path, "ONEMenu/")) return cleanOnemenu;
-    if (strstr(path, "pcsx_rearmed/")) return cleanPCSX;
-    if (strstr(path, "mgba/")) return cleanMGBA;
-    if (strstr(path, "flycast/")) return cleanFlycast;
-    if (strstr(path, "shellbat/")) return cleanShellbat;
-    if (strstr(path, "switchuser/")) return cleanSwitchUser;
-    if (strstr(path, "PSVitaDB/")) return cleanPSVitaDB;
-    if (strstr(path, "iTLS/")) return cleanITLS;
-    if (strstr(path, "DE/")) return cleanDownloadEnabler;
-    if (strstr(path, "VHBB/")) return cleanVHBB;
-    if (strstr(path, "moonlight/")) return cleanMoonlight;
-    if (strstr(path, "RetroFlow/")) return cleanRetroFlow;
-    if (strstr(path, "henkaku/") || strstr(path, "tai/")) return cleanHenkaku;
-    if (strstr(path, "PSVshell/")) return cleanPSVshell;
-    if (strstr(path, "vitacheat/") || strstr(path, "rinCheat/") || strstr(path, "savemgr/")) return cleanCheatTools;
-
-    if (strstr(path, "theme/")) return cleanThemeCache;
-    if (strstr(path, "font/")) return cleanFontCache;
-    if (strstr(path, "notification/")) return cleanNotificationCache;
-    if (strstr(path, "activity/")) return cleanActivityLog;
-    if (strstr(path, "SceShell/") || strstr(path, "shell/temp/")) return cleanSceShellCache;
-    if (strstr(path, "registry/temp/")) return cleanRegistryTemp;
-    if (strstr(path, "picture/") || strstr(path, "photo/") || strstr(path, "music/") || strstr(path, "video/")) return cleanPhotoMusicCache;
-    if (strstr(path, "net/")) return cleanNetworkCache;
-    if (strstr(path, "license/cache/") || strstr(path, "license/temp/")) return cleanLicenseCache;
 
     if (strstr(path, "psp2core") || strstr(path, "psp2dmp") ||
         strstr(path, "crash_dumps/") || strstr(path, "dumps/")) {
         return cleanCrashDumps;
     }
 
-    if (strstr(path, "AutoPlugin/") || strstr(path, "AUTOPLUGIN2/")) return cleanAutoplugin;
+    static const char *HOMEBREW_CACHE_MARKERS[] = {
+        "VitaShell/", "pkgi/", "pkgj/", "VitaDB/", "vdb_data/", "vdb_vpk/", "PSVitaDB/",
+        "retroarch/", "emu4vita/", "emu4vitaplus/", "EMU4VITA/", "EMU4VITAPLUS/",
+        "DaedalusX64/", "melonDS/", "scummvm/", "Adrenaline/", "pspemu/",
+        "EasyVPK/", "DAEMON/", "VitaGrafix/", "ONEMenu/", "pcsx_rearmed/",
+        "mgba/", "flycast/", "shellbat/", "switchuser/", "iTLS/", "DE/",
+        "VHBB/", "moonlight/", "RetroFlow/", "henkaku/", "tai/", "PSVshell/",
+        "AutoPlugin/", "AUTOPLUGIN2/", "vitacheat/", "rinCheat/", "savemgr/"
+    };
+    for (size_t i = 0; i < sizeof(HOMEBREW_CACHE_MARKERS) / sizeof(HOMEBREW_CACHE_MARKERS[0]); i++) {
+        if (strstr(path, HOMEBREW_CACHE_MARKERS[i])) return cleanHomebrewCaches;
+    }
 
-    if (strstr(path, "temp/") || strstr(path, "cache/") || strstr(path, "log/") ||
-        strstr(path, "bgdl/") || strstr(path, "ptmp/") || strstr(path, "package/temp/") ||
-        strstr(path, "appmeta/temp/") || strstr(path, "patch_temp/") ||
-        strstr(path, "update_temp/") || strstr(path, "shaderlog/") ||
-        strstr(path, "np/") || strstr(path, "download")) {
-        return cleanSystem;
+    static const char *SYSTEM_CACHE_MARKERS[] = {
+        "browser/", "webkit/", "theme/", "font/", "notification/", "activity/",
+        "SceShell/", "shell/temp/", "registry/temp/", "picture/", "photo/",
+        "music/", "video/", "net/", "license/cache/", "license/temp/",
+        "temp/", "cache/", "log/", "bgdl/", "ptmp/", "package/temp/",
+        "appmeta/temp/", "patch_temp/", "update_temp/", "shaderlog/",
+        "mms/temp/", "VitaDeploy/temp/", "np/", "download"
+    };
+    for (size_t i = 0; i < sizeof(SYSTEM_CACHE_MARKERS) / sizeof(SYSTEM_CACHE_MARKERS[0]); i++) {
+        if (strstr(path, SYSTEM_CACHE_MARKERS[i])) return cleanSystem;
     }
 
     return 1;
@@ -1276,14 +1414,15 @@ int shouldCleanPath(const char *path) {
 unsigned long long calculateTempSize() {
     unsigned long long total = 0;
     ScanCache* cache = loadScanCache();
-    ScanCache* newCache = NULL;
+    int cacheDirty = 0;
 
     if (!cache) {
-        newCache = (ScanCache*)malloc(sizeof(ScanCache));
-        if (newCache) {
-            memset(newCache, 0, sizeof(ScanCache));
-            newCache->version = CACHE_VERSION;
-            getCurrentTime(&newCache->created);
+        cache = (ScanCache*)malloc(sizeof(ScanCache));
+        if (cache) {
+            memset(cache, 0, sizeof(ScanCache));
+            cache->version = CACHE_VERSION;
+            getCurrentTime(&cache->created);
+            cacheDirty = 1;
         }
     }
 
@@ -1301,6 +1440,7 @@ unsigned long long calculateTempSize() {
         int isPattern = (strchr(TEMP_PATHS[i], '*') != NULL);
 
         if (!isPattern && cache && i < MAX_CACHE_ENTRIES && cache->entries[i].isValid &&
+            strcmp(cache->entries[i].path, TEMP_PATHS[i]) == 0 &&
             !hasDirectoryChanged(TEMP_PATHS[i], &cache->entries[i].lastModified)) {
             pathSize = cache->entries[i].totalSize;
         } else {
@@ -1310,8 +1450,9 @@ unsigned long long calculateTempSize() {
                 pathSize = calculateTempSizeRecursive(TEMP_PATHS[i]);
             }
 
-            if (newCache && i < MAX_CACHE_ENTRIES) {
-                newCache->entries[i] = createCacheEntry(TEMP_PATHS[i]);
+            if (cache && i < MAX_CACHE_ENTRIES) {
+                cache->entries[i] = createCacheEntry(TEMP_PATHS[i]);
+                cacheDirty = 1;
             }
         }
 
@@ -1319,12 +1460,10 @@ unsigned long long calculateTempSize() {
         updateScanProgress((int)(i + 1));
     }
 
-    if (newCache) {
-        saveScanCache(newCache);
-        free(newCache);
-    }
-
     if (cache) {
+        if (cacheDirty && !isEmergencyStopRequested()) {
+            saveScanCache(cache);
+        }
         free(cache);
     }
 
@@ -1342,20 +1481,23 @@ unsigned long long calculateTempSize() {
 
 unsigned long long cleanTemporaryFiles() {
     resetDeletedFilesCount();
+    resetQuarantinedFilesCount();
     unsigned long long bytesFreed = 0;
+
+    sessionLogBegin(g_bgActiveModeLabel, isDryRunEnabled());
 
     reportProgress(5);
     if (cleanCrashDumps) {
-        forceDeleteDumpFiles();
+        bytesFreed += forceDeleteDumpFiles();
     }
     reportProgress(7);
     if (cleanCrashDumps) {
-        aggressiveDumpCleanup();
+        bytesFreed += aggressiveDumpCleanup();
     }
     reportProgress(10);
 
     if (!excludeVpkFiles) {
-        cleanupVpkFiles();
+        bytesFreed += cleanupVpkFiles();
     }
     reportProgress(12);
 
@@ -1368,15 +1510,9 @@ unsigned long long cleanTemporaryFiles() {
         }
 
         if (strchr(TEMP_PATHS[i], '*') != NULL) {
-            unsigned long long before = calculatePatternSize(TEMP_PATHS[i]);
-            deletePatternFiles(TEMP_PATHS[i]);
-            unsigned long long after = calculatePatternSize(TEMP_PATHS[i]);
-            if (before > after) bytesFreed += (before - after);
+            bytesFreed += deletePatternFiles(TEMP_PATHS[i]);
         } else {
-            unsigned long long before = calculateTempSizeRecursive(TEMP_PATHS[i]);
-            deleteRecursive(TEMP_PATHS[i]);
-            unsigned long long after = calculateTempSizeRecursive(TEMP_PATHS[i]);
-            if (before > after) bytesFreed += (before - after);
+            bytesFreed += deleteRecursiveInternal(TEMP_PATHS[i], 0, NULL, 0);
         }
 
         reportProgress((int)(15 + (i * 70) / TEMP_PATHS_COUNT));
@@ -1384,8 +1520,9 @@ unsigned long long cleanTemporaryFiles() {
 
     reportProgress(87);
 
+    quarantineBeginBatch();
     if (cleanOrphanedData) {
-        findOrphanedDataDirectories();
+        bytesFreed += findOrphanedDataDirectories();
     }
     reportProgress(90);
 
@@ -1395,29 +1532,39 @@ unsigned long long cleanTemporaryFiles() {
     reportProgress(93);
 
     if (cleanOrphanedDLC) {
-        findOrphanedDLCData();
+        bytesFreed += findOrphanedDLCData();
     }
     reportProgress(95);
-    if (cleanOrphanedAddcont) {
-        findOrphanedAddcont();
+    if (cleanOrphanedDLC) {
+        bytesFreed += findOrphanedAddcont();
     }
     reportProgress(96);
-    if (cleanOrphanedLicenseFiles) {
-        findOrphanedLicenseFiles();
+    if (cleanOrphanedDLC) {
+        bytesFreed += findOrphanedLicenseFiles();
     }
     reportProgress(97);
     if (cleanEmptyLiveareaBubbles) {
-        removeEmptyLiveareaBubbles();
+        bytesFreed += removeEmptyLiveareaBubbles();
     }
     reportProgress(98);
     if (cleanOrphanedData) {
-        findOrphanedLicenseDirectories();
-        findOrphanedPatchDirectories();
+        bytesFreed += findOrphanedLicenseDirectories();
+        bytesFreed += findOrphanedPatchDirectories();
+    }
+    quarantineEndBatch();
+    if (cleanEmptyDirs) {
+        bytesFreed += cleanEmptyTempAndDataDirs();
     }
     reportProgress(99);
 
-    sceIoRemove(CACHE_FILE_PATH);
+    if (!isDryRunEnabled()) {
+        sceIoRemove(CACHE_FILE_PATH);
+    }
     reportProgress(100);
+
+    sessionLogEnd(getDeletedFilesCount(), getQuarantinedFilesCount(), 0, 0, bytesFreed);
+    g_bgQuarantinedCount = getQuarantinedFilesCount();
+    g_bgDryRunWasActive = isDryRunEnabled();
     g_bgSpaceFreed = bytesFreed;
     return bytesFreed;
 }
@@ -1425,7 +1572,10 @@ unsigned long long cleanTemporaryFiles() {
 unsigned long long cleanSelectedPreviewFiles(FileList *list) {
     if (!list || list->count <= 0) return 0;
     resetDeletedFilesCount();
+    resetQuarantinedFilesCount();
     unsigned long long freed = 0;
+
+    sessionLogBegin("Preview Selected", isDryRunEnabled());
 
     int selTotal = 0;
     for (int i = 0; i < list->count; i++) {
@@ -1433,28 +1583,29 @@ unsigned long long cleanSelectedPreviewFiles(FileList *list) {
     }
     initScanProgress(selTotal > 0 ? selTotal : 1);
 
+    quarantineBeginBatch();
     int done = 0;
     for (int i = 0; i < list->count; i++) {
         if (isEmergencyStopRequested()) break;
         if (!list->files[i].selected) continue;
 
-        SafetyItem item;
-        char reason[SAFETY_MAX_REASON];
-        safetyItemInit(&item, list->files[i].path, list->files[i].size, SAFETY_ORPHAN_NONE);
-        item.user_selected = 1;
-        safetyRecompute(&item);
-
-        if (safetyVerifyDelete(&item, reason, sizeof(reason)) && sceIoRemove(list->files[i].path) >= 0) {
+        int q = 0;
+        if (safeRemoveOrQuarantineFile(list->files[i].path, list->files[i].size, NULL, 0, 1, &q)) {
             freed += list->files[i].size;
-            g_deletedFilesCount++;
-            list->files[i].selected = 0;
+            if (!isDryRunEnabled()) list->files[i].selected = 0;
         }
         done++;
         updateScanProgress(done);
     }
+    quarantineEndBatch();
 
-    sceIoRemove(CACHE_FILE_PATH);
-    invalidateSpaceCache();
+    if (!isDryRunEnabled()) {
+        sceIoRemove(CACHE_FILE_PATH);
+        invalidateSpaceCache();
+    }
+    sessionLogEnd(getDeletedFilesCount(), getQuarantinedFilesCount(), 0, 0, freed);
+    g_bgQuarantinedCount = getQuarantinedFilesCount();
+    g_bgDryRunWasActive = isDryRunEnabled();
     g_bgSpaceFreed = freed;
     return freed;
 }
@@ -1462,7 +1613,10 @@ unsigned long long cleanSelectedPreviewFiles(FileList *list) {
 unsigned long long cleanFilteredPreviewFiles(FileList *list, const char *fileFilter, const char *searchQuery) {
     if (!list || list->count <= 0) return 0;
     resetDeletedFilesCount();
+    resetQuarantinedFilesCount();
     unsigned long long freed = 0;
+
+    sessionLogBegin("Preview Filtered", isDryRunEnabled());
 
     int matchTotal = 0;
     for (int i = 0; i < list->count; i++) {
@@ -1474,6 +1628,7 @@ unsigned long long cleanFilteredPreviewFiles(FileList *list, const char *fileFil
     }
     initScanProgress(matchTotal > 0 ? matchTotal : 1);
 
+    quarantineBeginBatch();
     int done = 0;
     for (int i = 0; i < list->count; i++) {
         if (isEmergencyStopRequested()) break;
@@ -1481,36 +1636,92 @@ unsigned long long cleanFilteredPreviewFiles(FileList *list, const char *fileFil
         fn = fn ? fn + 1 : list->files[i].path;
         if (!matchesFileFilter(fn, fileFilter) || !matchesFileSearch(list->files[i].path, searchQuery)) continue;
 
-        SafetyItem item;
-        char reason[SAFETY_MAX_REASON];
-        safetyItemInit(&item, list->files[i].path, list->files[i].size, SAFETY_ORPHAN_NONE);
-        item.user_selected = 1;
-        safetyRecompute(&item);
-
-        if (safetyVerifyDelete(&item, reason, sizeof(reason)) && sceIoRemove(list->files[i].path) >= 0) {
+        int q = 0;
+        if (safeRemoveOrQuarantineFile(list->files[i].path, list->files[i].size, NULL, 0, 1, &q)) {
             freed += list->files[i].size;
-            g_deletedFilesCount++;
         }
         done++;
         updateScanProgress(done);
     }
+    quarantineEndBatch();
 
-    sceIoRemove(CACHE_FILE_PATH);
-    invalidateSpaceCache();
+    if (!isDryRunEnabled()) {
+        sceIoRemove(CACHE_FILE_PATH);
+        invalidateSpaceCache();
+    }
+    sessionLogEnd(getDeletedFilesCount(), getQuarantinedFilesCount(), 0, 0, freed);
+    g_bgQuarantinedCount = getQuarantinedFilesCount();
+    g_bgDryRunWasActive = isDryRunEnabled();
     g_bgSpaceFreed = freed;
     return freed;
+}
+
+static unsigned long long hashNormalizedPath(const char *path) {
+    char norm[MAX_PATH_LENGTH];
+    normalizeVitaPath(path, norm, sizeof(norm));
+    unsigned long long h = 14695981039346656037ULL;
+    for (size_t i = 0; norm[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)tolower((unsigned char)norm[i]);
+        h ^= (unsigned long long)c;
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1ULL;
+}
+
+static int fileListEnsureHashTable(FileList *list, int neededSlots) {
+    if (list->hashCapacity >= neededSlots) return 1;
+    int newCap = list->hashCapacity ? list->hashCapacity * 2 : 512;
+    while (newCap < neededSlots) newCap *= 2;
+
+    unsigned long long *nh = (unsigned long long *)calloc((size_t)newCap, sizeof(unsigned long long));
+    if (!nh) return 0;
+
+    for (int i = 0; i < list->count; i++) {
+        unsigned long long h = hashNormalizedPath(list->files[i].path);
+        int mask = newCap - 1;
+        int idx = (int)(h & (unsigned long long)mask);
+        while (nh[idx] != 0) idx = (idx + 1) & mask;
+        nh[idx] = h;
+    }
+
+    if (list->hashes) free(list->hashes);
+    list->hashes = nh;
+    list->hashCapacity = newCap;
+    return 1;
+}
+
+static int fileListContainsHash(FileList *list, unsigned long long h) {
+    if (!list->hashes || list->hashCapacity <= 0) return 0;
+    int mask = list->hashCapacity - 1;
+    int idx = (int)(h & (unsigned long long)mask);
+    while (list->hashes[idx] != 0) {
+        if (list->hashes[idx] == h) return 1;
+        idx = (idx + 1) & mask;
+    }
+    return 0;
+}
+
+static void fileListInsertHash(FileList *list, unsigned long long h) {
+    if (!list->hashes || list->hashCapacity <= 0) return;
+    int mask = list->hashCapacity - 1;
+    int idx = (int)(h & (unsigned long long)mask);
+    while (list->hashes[idx] != 0) idx = (idx + 1) & mask;
+    list->hashes[idx] = h;
 }
 
 FileList* createFileList() {
     FileList *list = (FileList*)malloc(sizeof(FileList));
     if (!list) return NULL;
 
-    list->capacity = 100;
+    list->capacity = 128;
     list->count = 0;
     list->totalSize = 0;
     list->files = (FileInfo*)malloc(sizeof(FileInfo) * list->capacity);
+    list->hashes = (unsigned long long *)calloc(512, sizeof(unsigned long long));
+    list->hashCapacity = list->hashes ? 512 : 0;
 
     if (!list->files) {
+        if (list->hashes) free(list->hashes);
         free(list);
         return NULL;
     }
@@ -1520,9 +1731,8 @@ FileList* createFileList() {
 
 void freeFileList(FileList *list) {
     if (list) {
-        if (list->files) {
-            free(list->files);
-        }
+        if (list->files) free(list->files);
+        if (list->hashes) free(list->hashes);
         free(list);
     }
 }
@@ -1531,11 +1741,17 @@ void addFileToList(FileList *list, const char *path, unsigned long long size) {
     if (!list || !path) return;
     if (whitelistCheck(path, NULL)) return;
 
+    unsigned long long h = hashNormalizedPath(path);
+    if (fileListEnsureHashTable(list, (list->count + 1) * 2)) {
+        if (fileListContainsHash(list, h)) return;
+    }
+
     if (list->count >= list->capacity) {
-        list->capacity *= 2;
-        FileInfo *newFiles = (FileInfo*)realloc(list->files, sizeof(FileInfo) * list->capacity);
+        int newCap = list->capacity * 2;
+        FileInfo *newFiles = (FileInfo*)realloc(list->files, sizeof(FileInfo) * newCap);
         if (!newFiles) return;
         list->files = newFiles;
+        list->capacity = newCap;
     }
 
     safe_strncpy(list->files[list->count].path, path, sizeof(list->files[list->count].path));
@@ -1543,6 +1759,7 @@ void addFileToList(FileList *list, const char *path, unsigned long long size) {
     list->files[list->count].selected = 0;
     list->totalSize += size;
     list->count++;
+    fileListInsertHash(list, h);
 }
 
 void scanPathForPreview(FileList *list, const char *path) {
@@ -1572,7 +1789,7 @@ void scanPathForPreview(FileList *list, const char *path) {
             if (SCE_S_ISDIR(dir.d_stat.st_mode)) {
                 scanPathForPreview(list, newPath);
             } else {
-                addFileToList(list, newPath, dir.d_stat.st_size);
+                addFileToList(list, newPath, (unsigned long long)dir.d_stat.st_size);
             }
         }
         sceIoDclose(dfd);
@@ -1580,7 +1797,7 @@ void scanPathForPreview(FileList *list, const char *path) {
         SceIoStat stat;
         if (sceIoGetstat(path, &stat) >= 0) {
             if (!SCE_S_ISDIR(stat.st_mode) && !whitelistCheck(path, NULL)) {
-                addFileToList(list, path, stat.st_size);
+                addFileToList(list, path, (unsigned long long)stat.st_size);
             }
         }
     }
@@ -1653,7 +1870,7 @@ void filterAndSortFileList(FileList *list, SortMode sortMode, const char *fileFi
     if (totalVisibleSize) {
         *totalVisibleSize = 0;
         for (int i = 0; i < list->count; i++) {
-            char *filename = strrchr(list->files[i].path, '/');
+            const char *filename = strrchr(list->files[i].path, '/');
             if (filename) filename++;
             else filename = list->files[i].path;
 
@@ -1669,30 +1886,24 @@ int deleteSingleFileFromList(FileList *list, int index) {
         return 0;
     }
 
-    SafetyItem item;
-    char reason[SAFETY_MAX_REASON];
-    safetyItemInit(&item, list->files[index].path, list->files[index].size, SAFETY_ORPHAN_NONE);
-    item.user_selected = 1;
-    safetyRecompute(&item);
+    sessionLogBegin("Single File Delete", isDryRunEnabled());
     safetySetUserConfirmed(1);
-    int allowed = safetyVerifyDelete(&item, reason, sizeof(reason));
+    int q = 0;
+    unsigned long long removedSize = list->files[index].size;
+    int ok = safeRemoveOrQuarantineFile(list->files[index].path, removedSize, NULL, 0, 1, &q);
     safetySetUserConfirmed(0);
-    if (!allowed) return 0;
+    sessionLogEnd(ok ? 1 : 0, q ? 1 : 0, ok ? 0 : 1, 0, ok ? removedSize : 0);
 
-    if (sceIoRemove(list->files[index].path) >= 0) {
-        unsigned long long removedSize = list->files[index].size;
-
-        for (int i = index; i < list->count - 1; i++) {
-            list->files[i] = list->files[i + 1];
+    if (ok) {
+        if (!isDryRunEnabled()) {
+            for (int i = index; i < list->count - 1; i++) {
+                list->files[i] = list->files[i + 1];
+            }
+            list->count--;
+            list->totalSize -= removedSize;
+            invalidateSpaceCache();
+            historyAppend(q ? "Quarantine File" : "Single File Delete", 1, 0, 0, removedSize);
         }
-
-        list->count--;
-        list->totalSize -= removedSize;
-
-        g_deletedFilesCount++;
-        invalidateSpaceCache();
-        historyAppend("Single File Delete", 1, 0, 0, removedSize);
-
         return 1;
     }
 
@@ -1710,7 +1921,7 @@ void getInstalledAppsList(char ***apps, int *count) {
     *count = 0;
     *apps = NULL;
 
-    const char *appRoots[] = {"ux0:app/", "uma0:app/", "imc0:app/"};
+    const char *appRoots[] = {"ux0:app/", "uma0:app/", "imc0:app/", "ur0:app/"};
 
     for (size_t r = 0; r < sizeof(appRoots) / sizeof(appRoots[0]); r++) {
         SceUID dfd = sceIoDopen(appRoots[r]);
@@ -1725,19 +1936,21 @@ void getInstalledAppsList(char ***apps, int *count) {
             if (appListContains(*apps, *count, dir.d_name)) continue;
 
             (*count)++;
-            *apps = (char **)realloc(*apps, *count * sizeof(char *));
+            char **next = (char **)realloc(*apps, *count * sizeof(char *));
+            if (!next) {
+                (*count)--;
+                break;
+            }
+            *apps = next;
             (*apps)[*count - 1] = strdup(dir.d_name);
+            if (!(*apps)[*count - 1]) (*count)--;
         }
 
         sceIoDclose(dfd);
     }
 }
 
-int isAppInstalled(const char *title_id) {
-    return isTitleIdInstalled(title_id);
-}
-
-int isTitleIdInstalled(const char *titleId) {
+int isAppBinaryInstalled(const char *titleId) {
     char path[MAX_PATH_LENGTH];
     SceIoStat stat;
 
@@ -1745,14 +1958,13 @@ int isTitleIdInstalled(const char *titleId) {
 
     const char *checkTemplates[] = {
         "ux0:app/%s",
-        "ux0:appmeta/%s",
         "ur0:app/%s",
-        "ur0:appmeta/%s",
         "uma0:app/%s",
-        "uma0:appmeta/%s",
         "imc0:app/%s",
-        "imc0:appmeta/%s",
-        "vs0:app/%s"
+        "vs0:app/%s",
+        "pd0:app/%s",
+        "gro0:app/%s",
+        "grw0:app/%s"
     };
 
     for (size_t i = 0; i < sizeof(checkTemplates) / sizeof(checkTemplates[0]); i++) {
@@ -1760,6 +1972,37 @@ int isTitleIdInstalled(const char *titleId) {
         if (sceIoGetstat(path, &stat) >= 0) return 1;
     }
 
+    return 0;
+}
+
+int hasAppMetaBubble(const char *titleId) {
+    char path[MAX_PATH_LENGTH];
+    SceIoStat stat;
+
+    if (!safetyIsValidTitleId(titleId)) return 0;
+
+    const char *metaTemplates[] = {
+        "ux0:appmeta/%s",
+        "ur0:appmeta/%s",
+        "uma0:appmeta/%s",
+        "imc0:appmeta/%s"
+    };
+
+    for (size_t i = 0; i < sizeof(metaTemplates) / sizeof(metaTemplates[0]); i++) {
+        safe_snprintf(path, sizeof(path), metaTemplates[i], titleId);
+        if (sceIoGetstat(path, &stat) >= 0) return 1;
+    }
+
+    return 0;
+}
+
+int isAppInstalled(const char *title_id) {
+    return isTitleIdInstalled(title_id);
+}
+
+int isTitleIdInstalled(const char *titleId) {
+    if (isAppBinaryInstalled(titleId)) return 1;
+    if (hasAppMetaBubble(titleId)) return 1;
     return 0;
 }
 
@@ -1777,10 +2020,12 @@ int isOlderThanDays(const SceDateTime *mtime, int days) {
     return sceRtcCompareTick(&nowTicks, &thresholdTicks) >= 0;
 }
 
-void findOrphanedDataDirectories() {
+unsigned long long findOrphanedDataDirectories() {
+    unsigned long long freed = 0;
     const char *dataRoots[] = {"ux0:data/", "uma0:data/", "imc0:data/"};
 
     for (size_t root = 0; root < sizeof(dataRoots) / sizeof(dataRoots[0]); root++) {
+        if (!isPathVolumeMounted(dataRoots[root])) continue;
         SceUID dfd = sceIoDopen(dataRoots[root]);
         if (dfd < 0) continue;
 
@@ -1804,14 +2049,20 @@ void findOrphanedDataDirectories() {
 
                 SceIoStat stat;
                 if (sceIoGetstat(fullPath, &stat) >= 0 && isOlderThanDays(&stat.st_mtime, 30)) {
-                    deleteRecursiveInternal(fullPath, 1, dirName);
+                    int qDir = 0;
+                    unsigned long long dirSize = calculateTempSizeRecursive(fullPath);
+                    if (safeRemoveOrQuarantineDir(fullPath, dirSize, dirName, 1, &qDir)) {
+                        freed += dirSize;
+                    } else {
+                        freed += deleteRecursiveInternal(fullPath, 1, dirName, 1);
+                    }
                 }
             }
         }
         sceIoDclose(dfd);
     }
 
-    if (cleanRePatchOrphans) {
+    if (cleanOrphanedData) {
         const char *reRoots[] = {"ux0:rePatch/", "ux0:reAddcont/"};
         for (size_t root = 0; root < sizeof(reRoots) / sizeof(reRoots[0]); root++) {
             SceUID dfd = sceIoDopen(reRoots[root]);
@@ -1825,13 +2076,20 @@ void findOrphanedDataDirectories() {
                     char fullPath[MAX_PATH_LENGTH];
                     safe_snprintf(fullPath, sizeof(fullPath), "%s%s", reRoots[root], dir.d_name);
                     if (!whitelistCheck(fullPath, dir.d_name)) {
-                        deleteRecursiveInternal(fullPath, 1, dir.d_name);
+                        int qDir = 0;
+                        unsigned long long dirSize = calculateTempSizeRecursive(fullPath);
+                        if (safeRemoveOrQuarantineDir(fullPath, dirSize, dir.d_name, 1, &qDir)) {
+                            freed += dirSize;
+                        } else {
+                            freed += deleteRecursiveInternal(fullPath, 1, dir.d_name, 1);
+                        }
                     }
                 }
             }
             sceIoDclose(dfd);
         }
     }
+    return freed;
 }
 
 unsigned long long calculateOrphanedDataSize() {
@@ -1841,6 +2099,7 @@ unsigned long long calculateOrphanedDataSize() {
     const char *dataRoots[] = {"ux0:data/", "uma0:data/", "imc0:data/"};
 
     for (size_t root = 0; root < sizeof(dataRoots) / sizeof(dataRoots[0]); root++) {
+        if (!isPathVolumeMounted(dataRoots[root])) continue;
         SceUID dfd = sceIoDopen(dataRoots[root]);
         if (dfd < 0) continue;
 
@@ -1871,7 +2130,7 @@ unsigned long long calculateOrphanedDataSize() {
         sceIoDclose(dfd);
     }
 
-    if (cleanRePatchOrphans) {
+    if (cleanOrphanedData) {
         const char *reRoots[] = {"ux0:rePatch/", "ux0:reAddcont/"};
         for (size_t root = 0; root < sizeof(reRoots) / sizeof(reRoots[0]); root++) {
             SceUID dfd = sceIoDopen(reRoots[root]);
@@ -1947,9 +2206,10 @@ unsigned long long calculateOrphanedPatchDirsSize() {
     return total;
 }
 
-void findOrphanedLicenseDirectories() {
+unsigned long long findOrphanedLicenseDirectories() {
+    unsigned long long freed = 0;
     SceUID dfd = sceIoDopen("ux0:license/");
-    if (dfd < 0) return;
+    if (dfd < 0) return 0;
 
     SceIoDirent dir;
     memset(&dir, 0, sizeof(SceIoDirent));
@@ -1968,16 +2228,18 @@ void findOrphanedLicenseDirectories() {
 
             SceIoStat stat;
             if (sceIoGetstat(fullPath, &stat) >= 0 && isOlderThanDays(&stat.st_mtime, 30)) {
-                deleteRecursiveInternal(fullPath, 1, dirName + 7);
+                freed += deleteRecursiveInternal(fullPath, 1, dirName + 7, 1);
             }
         }
     }
     sceIoDclose(dfd);
+    return freed;
 }
 
-void findOrphanedPatchDirectories() {
+unsigned long long findOrphanedPatchDirectories() {
+    unsigned long long freed = 0;
     SceUID dfd = sceIoDopen("ux0:patch/");
-    if (dfd < 0) return;
+    if (dfd < 0) return 0;
 
     SceIoDirent dir;
     memset(&dir, 0, sizeof(SceIoDirent));
@@ -1996,35 +2258,33 @@ void findOrphanedPatchDirectories() {
 
             SceIoStat stat;
             if (sceIoGetstat(fullPath, &stat) >= 0 && isOlderThanDays(&stat.st_mtime, 30)) {
-                deleteRecursiveInternal(fullPath, 1, dirName);
+                freed += deleteRecursiveInternal(fullPath, 1, dirName, 1);
             }
         }
     }
     sceIoDclose(dfd);
+    return freed;
 }
 
 int isSystemDataDirName(const char *dirName) {
-    return strcmp(dirName, "Adrenaline") == 0 ||
-        strcmp(dirName, "AutoPlugin") == 0 ||
-        strcmp(dirName, "AUTOPLUGIN2") == 0 ||
-        strcmp(dirName, "browser") == 0 ||
-        strcmp(dirName, "RetroFlow") == 0 ||
-        strcmp(dirName, "VitaDB") == 0 ||
-        strcmp(dirName, "henkaku") == 0 ||
-        strcmp(dirName, "moonlight") == 0 ||
-        strcmp(dirName, "PSP2SHELL") == 0 ||
-        strcmp(dirName, "PSVshell") == 0 ||
-        strcmp(dirName, "RetroArch") == 0 ||
-        strcmp(dirName, "VitaShell") == 0 ||
-        strcmp(dirName, "savemgr") == 0 ||
-        strcmp(dirName, "vitacheat") == 0 ||
-        strcmp(dirName, "rinCheat") == 0 ||
-        strcmp(dirName, "webkit") == 0 ||
-        strcmp(dirName, "net") == 0 ||
-        strcmp(dirName, "pkg") == 0 ||
-        strcmp(dirName, "PSV_Cleaner") == 0 ||
-        strcmp(dirName, "logs") == 0 ||
-        strcmp(dirName, "cache") == 0;
+    if (!dirName || dirName[0] == '\0') return 0;
+    static const char *KNOWN_DIRS[] = {
+        "Adrenaline", "AutoPlugin", "AUTOPLUGIN2", "browser", "RetroFlow",
+        "VitaDB", "PSVitaDB", "henkaku", "moonlight", "PSP2SHELL", "PSVshell",
+        "RetroArch", "VitaShell", "savemgr", "vitacheat", "rinCheat",
+        "webkit", "net", "pkg", "PSV_Cleaner", "logs", "cache", "temp",
+        "EasyVPK", "DAEMON", "VitaGrafix", "ONEMenu", "pcsx_rearmed",
+        "mgba", "flycast", "vitaquake", "DaedalusX64", "melonDS", "PPSSPP",
+        "scummvm", "iTLS", "DE", "VHBB", "EMU4VITA", "EMU4VITAPLUS",
+        "shellbat", "switchuser", "custom_themes", "VitaBackup", "VitaDeploy",
+        "NoNpDrm", "reF00D", "0syscall6", "kubridge", "fd_fix", "gtasa",
+        "gtavc", "gta3", "maxpayne", "bully", "devilutionx", "openmw",
+        "chocolate-doom", "vdb_vpk", "pkgi", "pkgj", "theme", "font", "activity"
+    };
+    for (size_t i = 0; i < sizeof(KNOWN_DIRS) / sizeof(KNOWN_DIRS[0]); i++) {
+        if (strcasecmp(dirName, KNOWN_DIRS[i]) == 0) return 1;
+    }
+    return 0;
 }
 
 void scanFilesForPreview(FileList *list) {
@@ -2055,6 +2315,7 @@ void scanFilesForPreview(FileList *list) {
 
     for (size_t path = 0; path < sizeof(dumpSearchPaths) / sizeof(dumpSearchPaths[0]) && cleanCrashDumps; path++) {
         if (isEmergencyStopRequested()) break;
+        if (!isPathVolumeMounted(dumpSearchPaths[path])) continue;
         SceUID dfd = sceIoDopen(dumpSearchPaths[path]);
         if (dfd >= 0) {
             SceIoDirent dir;
@@ -2066,7 +2327,7 @@ void scanFilesForPreview(FileList *list) {
 
                 char fullPath[512];
                 snprintf(fullPath, sizeof(fullPath), "%s%s", dumpSearchPaths[path], dir.d_name);
-                addFileToList(list, fullPath, dir.d_stat.st_size);
+                addFileToList(list, fullPath, (unsigned long long)dir.d_stat.st_size);
             }
             sceIoDclose(dfd);
         }
@@ -2075,6 +2336,7 @@ void scanFilesForPreview(FileList *list) {
     if (!excludeVpkFiles) {
         const char *vpkRoots[] = {"ux0:/", "uma0:/", "imc0:/"};
         for (size_t r = 0; r < sizeof(vpkRoots) / sizeof(vpkRoots[0]); r++) {
+            if (!isPathVolumeMounted(vpkRoots[r])) continue;
             SceUID vpkDfd = sceIoDopen(vpkRoots[r]);
             if (vpkDfd >= 0) {
                 SceIoDirent vpkDir;
@@ -2088,7 +2350,7 @@ void scanFilesForPreview(FileList *list) {
                     if (len > 4 && (strcasecmp(filename + len - 4, ".vpk") == 0 || strcasecmp(filename + len - 4, ".pkg") == 0)) {
                         char fullPath[512];
                         snprintf(fullPath, sizeof(fullPath), "%s%s", vpkRoots[r], filename);
-                        addFileToList(list, fullPath, vpkDir.d_stat.st_size);
+                        addFileToList(list, fullPath, (unsigned long long)vpkDir.d_stat.st_size);
                     }
                 }
                 sceIoDclose(vpkDfd);
@@ -2099,7 +2361,7 @@ void scanFilesForPreview(FileList *list) {
     if (cleanAllAppsTempFiles) {
         char **apps = NULL;
         int appCount = 0;
-        getInstalledAppsList(&apps, &appCount);
+        getAllCleanableAppTargets(&apps, &appCount);
 
         if (apps) {
             for (int i = 0; i < appCount; i++) {
@@ -2115,6 +2377,7 @@ void scanFilesForPreview(FileList *list) {
     if (cleanOrphanedData) {
         const char *dataRoots[] = {"ux0:data/", "uma0:data/", "imc0:data/"};
         for (size_t r = 0; r < sizeof(dataRoots) / sizeof(dataRoots[0]); r++) {
+            if (!isPathVolumeMounted(dataRoots[r])) continue;
             SceUID dfd = sceIoDopen(dataRoots[r]);
             if (dfd < 0) continue;
 
@@ -2141,7 +2404,7 @@ void scanFilesForPreview(FileList *list) {
         }
     }
 
-    if (cleanOrphanedDLC || cleanOrphanedAddcont) {
+    if (cleanOrphanedDLC) {
         SceUID dfd = sceIoDopen("ux0:addcont/");
         if (dfd >= 0) {
             SceIoDirent dir;
@@ -2150,12 +2413,8 @@ void scanFilesForPreview(FileList *list) {
             while (sceIoDread(dfd, &dir) > 0) {
                 if (isEmergencyStopRequested()) break;
                 if (!SCE_S_ISDIR(dir.d_stat.st_mode)) continue;
-
-                if (strlen(dir.d_name) == 9) {
-                    if (!cleanOrphanedDLC || isTitleIdInstalled(dir.d_name)) continue;
-                } else {
-                    if (!cleanOrphanedAddcont) continue;
-                }
+                if (!safetyIsValidTitleId(dir.d_name) || isTitleIdInstalled(dir.d_name)) continue;
+                if (!isOlderThanDays(&dir.d_stat.st_mtime, 30)) continue;
 
                 char fullPath[MAX_PATH_LENGTH];
                 safe_snprintf(fullPath, sizeof(fullPath), "ux0:addcont/%s", dir.d_name);
@@ -2167,7 +2426,7 @@ void scanFilesForPreview(FileList *list) {
         }
     }
 
-    if (cleanOrphanedLicenseFiles) {
+    if (cleanOrphanedDLC) {
         SceUID dfd = sceIoDopen("ux0:license/");
         if (dfd >= 0) {
             SceIoDirent dir;
@@ -2194,7 +2453,7 @@ void scanFilesForPreview(FileList *list) {
                 if (isOrphaned) {
                     char fullPath[MAX_PATH_LENGTH];
                     safe_snprintf(fullPath, sizeof(fullPath), "ux0:license/%s", filename);
-                    addFileToList(list, fullPath, dir.d_stat.st_size);
+                    addFileToList(list, fullPath, (unsigned long long)dir.d_stat.st_size);
                 }
             }
             sceIoDclose(dfd);
@@ -2240,48 +2499,151 @@ void scanFilesForPreview(FileList *list) {
     }
 }
 
-static int isTempFile(const char *filename) {
-    if (!filename) return 0;
+int isTempFileExtension(const char *filename) {
+    if (!filename || filename[0] == '\0') return 0;
 
-    int len = (int)strlen(filename);
-    if (len == 0) return 0;
+    if (safetyIsDumpFileName(filename)) return 1;
 
-    const char *tempExtensions[] = {".tmp", ".temp", ".log", ".cache", ".bak", ".old", ".swp"};
-    int extCount = sizeof(tempExtensions) / sizeof(tempExtensions[0]);
-
-    for (int i = 0; i < extCount; i++) {
-        int extLen = (int)strlen(tempExtensions[i]);
-        if (len >= extLen && strcasecmp(filename + len - extLen, tempExtensions[i]) == 0) {
-            return 1;
-        }
+    static const char *EXACT_TEMP_NAMES[] = {
+        "temp", "tmp", "cache.db", "log.txt", "debug.log", "error.log", "thumbs.db"
+    };
+    for (size_t i = 0; i < sizeof(EXACT_TEMP_NAMES) / sizeof(EXACT_TEMP_NAMES[0]); i++) {
+        if (strcasecmp(filename, EXACT_TEMP_NAMES[i]) == 0) return 1;
     }
 
-    if (strstr(filename, "temp") != NULL || strstr(filename, "tmp") != NULL ||
-        strstr(filename, "cache") != NULL || strstr(filename, "log") != NULL) {
-        return 1;
+    const char *dot = strrchr(filename, '.');
+    if (!dot || dot == filename) return 0;
+
+    static const char *TEMP_EXTS[] = {
+        ".tmp", ".temp", ".log", ".cache", ".bak", ".old", ".swp", ".dmp", ".part"
+    };
+    for (size_t i = 0; i < sizeof(TEMP_EXTS) / sizeof(TEMP_EXTS[0]); i++) {
+        if (strcasecmp(dot, TEMP_EXTS[i]) == 0) return 1;
     }
 
     return 0;
 }
 
+static const char *UNIVERSAL_TEMP_SUBDIRS[] = {
+    "cache", "caches", "temp", "tmp", "logs", "log",
+    "shader_cache", "shadercache", "shaderlog",
+    "crash", "dumps", "crash_dumps", ".cache", ".thumbnails"
+};
+
+static int isUniversalTempDirName(const char *name) {
+    if (!name || name[0] == '\0') return 0;
+    for (size_t i = 0; i < sizeof(UNIVERSAL_TEMP_SUBDIRS) / sizeof(UNIVERSAL_TEMP_SUBDIRS[0]); i++) {
+        if (strcasecmp(name, UNIVERSAL_TEMP_SUBDIRS[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int isProtectedAppSubdir(const char *name) {
+    if (!name || name[0] == '\0') return 1;
+    static const char *SKIP_SUBS[] = {
+        "save", "saves", "savedata", "savegame", "savegames",
+        "backup", "backups", "sce_sys", "sce_pfs", "quarantine"
+    };
+    for (size_t i = 0; i < sizeof(SKIP_SUBS) / sizeof(SKIP_SUBS[0]); i++) {
+        if (strcasecmp(name, SKIP_SUBS[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int isValidTargetName(const char *name) {
+    if (!name || name[0] == '\0') return 0;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 0;
+    if (strlen(name) >= 48) return 0;
+    if (strcasecmp(name, "PSV_Cleaner") == 0) return 0;
+    return 1;
+}
+
+void getAllCleanableAppTargets(char ***targets, int *count) {
+    getInstalledAppsList(targets, count);
+
+    const char *dataRoots[] = {"ux0:data/", "uma0:data/", "imc0:data/"};
+    static const char *SYSTEM_ONLY_DATA[] = {
+        "temp", "cache", "logs", "dumps", "crash_dumps", "pkg", "net",
+        "webkit", "browser", "theme", "font", "activity", "vdb_vpk", "PSV_Cleaner"
+    };
+
+    for (size_t r = 0; r < sizeof(dataRoots) / sizeof(dataRoots[0]); r++) {
+        SceUID dfd = sceIoDopen(dataRoots[r]);
+        if (dfd < 0) continue;
+
+        SceIoDirent dir;
+        memset(&dir, 0, sizeof(SceIoDirent));
+        while (sceIoDread(dfd, &dir) > 0) {
+            if (!SCE_S_ISDIR(dir.d_stat.st_mode)) continue;
+            if (!isValidTargetName(dir.d_name)) continue;
+
+            int skipSys = 0;
+            for (size_t s = 0; s < sizeof(SYSTEM_ONLY_DATA) / sizeof(SYSTEM_ONLY_DATA[0]); s++) {
+                if (strcasecmp(dir.d_name, SYSTEM_ONLY_DATA[s]) == 0) {
+                    skipSys = 1;
+                    break;
+                }
+            }
+            if (skipSys) continue;
+            if (safetyIsValidTitleId(dir.d_name) && !isTitleIdInstalled(dir.d_name)) continue;
+            if (appListContains(*targets, *count, dir.d_name)) continue;
+
+            (*count)++;
+            char **next = (char **)realloc(*targets, *count * sizeof(char *));
+            if (!next) {
+                (*count)--;
+                break;
+            }
+            *targets = next;
+            (*targets)[*count - 1] = strdup(dir.d_name);
+            if (!(*targets)[*count - 1]) (*count)--;
+        }
+        sceIoDclose(dfd);
+    }
+}
+
 static const char *APP_SCAN_DIRS[] = {
     "ux0:data/%s",
-    "ux0:patch/%s",
-    "ux0:addcont/%s",
-    "ux0:rePatch/%s",
-    "ux0:reAddcont/%s",
     "uma0:data/%s",
     "imc0:data/%s"
 };
 
+static void scanUniversalDirForPreview(FileList *list, const char *dirPath, int depth) {
+    if (isEmergencyStopRequested() || depth > 2) return;
+    if (whitelistCheck(dirPath, NULL)) return;
+
+    SceUID dfd = sceIoDopen(dirPath);
+    if (dfd < 0) return;
+
+    SceIoDirent dir;
+    memset(&dir, 0, sizeof(SceIoDirent));
+    while (sceIoDread(dfd, &dir) > 0) {
+        if (isEmergencyStopRequested()) break;
+        if (strcmp(dir.d_name, ".") == 0 || strcmp(dir.d_name, "..") == 0) continue;
+
+        char child[MAX_PATH_LENGTH];
+        safe_snprintf(child, sizeof(child), "%s/%s", dirPath, dir.d_name);
+        if (whitelistCheck(child, NULL)) continue;
+
+        if (SCE_S_ISDIR(dir.d_stat.st_mode)) {
+            if (isProtectedAppSubdir(dir.d_name)) continue;
+            if (isUniversalTempDirName(dir.d_name)) {
+                scanPathForPreview(list, child);
+            } else if (depth < 2) {
+                scanUniversalDirForPreview(list, child, depth + 1);
+            }
+        } else if (isTempFileExtension(dir.d_name)) {
+            addFileToList(list, child, (unsigned long long)dir.d_stat.st_size);
+        }
+    }
+    sceIoDclose(dfd);
+}
+
 void scanAppTempFilesForPreview(FileList *list, const char *titleId) {
-    if (!list || !titleId || strlen(titleId) != 9) return;
+    if (!list || !isValidTargetName(titleId)) return;
     if (whitelistCheck(NULL, titleId)) return;
 
-    const char *tempDirs[] = {"cache", "temp", "tmp", "logs", "log"};
-    int tempDirCount = sizeof(tempDirs) / sizeof(tempDirs[0]);
     int appDirCount = sizeof(APP_SCAN_DIRS) / sizeof(APP_SCAN_DIRS[0]);
-
     for (int dirIdx = 0; dirIdx < appDirCount; dirIdx++) {
         char appPath[MAX_PATH_LENGTH];
         safe_snprintf(appPath, sizeof(appPath), APP_SCAN_DIRS[dirIdx], titleId);
@@ -2290,37 +2652,7 @@ void scanAppTempFilesForPreview(FileList *list, const char *titleId) {
         if (sceIoGetstat(appPath, &stat) < 0) continue;
         if (!SCE_S_ISDIR(stat.st_mode)) continue;
 
-        for (int i = 0; i < tempDirCount; i++) {
-            char tempDirPath[MAX_PATH_LENGTH];
-            safe_snprintf(tempDirPath, sizeof(tempDirPath), "%s/%s", appPath, tempDirs[i]);
-            scanPathForPreview(list, tempDirPath);
-        }
-
-        SceUID dfd = sceIoDopen(appPath);
-        if (dfd >= 0) {
-            SceIoDirent dir;
-            memset(&dir, 0, sizeof(SceIoDirent));
-
-            while (sceIoDread(dfd, &dir) > 0) {
-                if (strcmp(dir.d_name, ".") == 0 || strcmp(dir.d_name, "..") == 0) continue;
-
-                int skipDir = 0;
-                for (int i = 0; i < tempDirCount; i++) {
-                    if (strcmp(dir.d_name, tempDirs[i]) == 0) {
-                        skipDir = 1;
-                        break;
-                    }
-                }
-                if (skipDir) continue;
-
-                if (!SCE_S_ISDIR(dir.d_stat.st_mode) && isTempFile(dir.d_name)) {
-                    char fullPath[MAX_PATH_LENGTH];
-                    safe_snprintf(fullPath, sizeof(fullPath), "%s/%s", appPath, dir.d_name);
-                    addFileToList(list, fullPath, dir.d_stat.st_size);
-                }
-            }
-            sceIoDclose(dfd);
-        }
+        scanUniversalDirForPreview(list, appPath, 0);
     }
 }
 
@@ -2330,7 +2662,7 @@ unsigned long long calculateAllAppsTempFilesSize() {
     unsigned long long total = 0;
     char **apps = NULL;
     int appCount = 0;
-    getInstalledAppsList(&apps, &appCount);
+    getAllCleanableAppTargets(&apps, &appCount);
 
     if (!apps) return 0;
 
@@ -2351,7 +2683,7 @@ unsigned long long cleanAllAppsTempFilesData() {
     unsigned long long totalCleaned = 0;
     char **apps = NULL;
     int appCount = 0;
-    getInstalledAppsList(&apps, &appCount);
+    getAllCleanableAppTargets(&apps, &appCount);
 
     if (!apps) return 0;
 
@@ -2391,13 +2723,44 @@ void freeAppList(AppList *list) {
     }
 }
 
+static unsigned long long calcUniversalDirTempSize(const char *dirPath, int depth) {
+    if (isEmergencyStopRequested() || depth > 2) return 0;
+    if (whitelistCheck(dirPath, NULL)) return 0;
+
+    SceUID dfd = sceIoDopen(dirPath);
+    if (dfd < 0) return 0;
+
+    unsigned long long total = 0;
+    SceIoDirent dir;
+    memset(&dir, 0, sizeof(SceIoDirent));
+    while (sceIoDread(dfd, &dir) > 0) {
+        if (isEmergencyStopRequested()) break;
+        if (strcmp(dir.d_name, ".") == 0 || strcmp(dir.d_name, "..") == 0) continue;
+
+        char child[MAX_PATH_LENGTH];
+        safe_snprintf(child, sizeof(child), "%s/%s", dirPath, dir.d_name);
+        if (whitelistCheck(child, NULL)) continue;
+
+        if (SCE_S_ISDIR(dir.d_stat.st_mode)) {
+            if (isProtectedAppSubdir(dir.d_name)) continue;
+            if (isUniversalTempDirName(dir.d_name)) {
+                total += calculateTempSizeRecursive(child);
+            } else if (depth < 2) {
+                total += calcUniversalDirTempSize(child, depth + 1);
+            }
+        } else if (isTempFileExtension(dir.d_name)) {
+            total += (unsigned long long)dir.d_stat.st_size;
+        }
+    }
+    sceIoDclose(dfd);
+    return total;
+}
+
 unsigned long long calculateSingleAppTempFilesSize(const char *titleId) {
-    if (!titleId || strlen(titleId) != 9) return 0;
+    if (!isValidTargetName(titleId)) return 0;
     if (whitelistCheck(NULL, titleId)) return 0;
 
     unsigned long long total = 0;
-    const char *tempDirs[] = {"cache", "temp", "tmp", "logs", "log"};
-    int tempDirCount = sizeof(tempDirs) / sizeof(tempDirs[0]);
     int appDirCount = sizeof(APP_SCAN_DIRS) / sizeof(APP_SCAN_DIRS[0]);
 
     for (int dirIdx = 0; dirIdx < appDirCount; dirIdx++) {
@@ -2408,35 +2771,7 @@ unsigned long long calculateSingleAppTempFilesSize(const char *titleId) {
         if (sceIoGetstat(appPath, &stat) < 0) continue;
         if (!SCE_S_ISDIR(stat.st_mode)) continue;
 
-        for (int j = 0; j < tempDirCount; j++) {
-            char tempDirPath[MAX_PATH_LENGTH];
-            safe_snprintf(tempDirPath, sizeof(tempDirPath), "%s/%s", appPath, tempDirs[j]);
-            total += calculateTempSizeRecursive(tempDirPath);
-        }
-
-        SceUID dfd = sceIoDopen(appPath);
-        if (dfd >= 0) {
-            SceIoDirent dir;
-            memset(&dir, 0, sizeof(SceIoDirent));
-
-            while (sceIoDread(dfd, &dir) > 0) {
-                if (strcmp(dir.d_name, ".") == 0 || strcmp(dir.d_name, "..") == 0) continue;
-
-                int skipDir = 0;
-                for (int j = 0; j < tempDirCount; j++) {
-                    if (strcmp(dir.d_name, tempDirs[j]) == 0) {
-                        skipDir = 1;
-                        break;
-                    }
-                }
-                if (skipDir) continue;
-
-                if (!SCE_S_ISDIR(dir.d_stat.st_mode) && isTempFile(dir.d_name)) {
-                    total += dir.d_stat.st_size;
-                }
-            }
-            sceIoDclose(dfd);
-        }
+        total += calcUniversalDirTempSize(appPath, 0);
     }
 
     return total;
@@ -2472,7 +2807,7 @@ void populateAppListWithSizes(AppList *list) {
 
     char **apps = NULL;
     int appCount = 0;
-    getInstalledAppsList(&apps, &appCount);
+    getAllCleanableAppTargets(&apps, &appCount);
 
     if (!apps) return;
 
@@ -2480,18 +2815,27 @@ void populateAppListWithSizes(AppList *list) {
 
     for (int i = 0; i < appCount; i++) {
         if (list->count >= list->capacity) {
-            list->capacity *= 2;
-            AppInfo *newApps = (AppInfo*)realloc(list->apps, sizeof(AppInfo) * list->capacity);
+            int newCap = list->capacity * 2;
+            AppInfo *newApps = (AppInfo*)realloc(list->apps, sizeof(AppInfo) * newCap);
             if (!newApps) {
                 free(apps[i]);
                 continue;
             }
             list->apps = newApps;
+            list->capacity = newCap;
         }
 
-        safe_strncpy(list->apps[list->count].titleId, apps[i], sizeof(list->apps[list->count].titleId));
-        resolveTitleName(apps[i], list->apps[list->count].appName, sizeof(list->apps[list->count].appName));
-        list->apps[list->count].tempSize = calculateSingleAppTempFilesSize(apps[i]);
+        AppInfo *dst = &list->apps[list->count];
+        memset(dst, 0, sizeof(*dst));
+        safe_strncpy(dst->titleId, apps[i], sizeof(dst->titleId));
+        if (safetyIsValidTitleId(apps[i])) {
+            resolveTitleName(apps[i], dst->appName, sizeof(dst->appName));
+            dst->isDataPort = 0;
+        } else {
+            safe_strncpy(dst->appName, apps[i], sizeof(dst->appName));
+            dst->isDataPort = 1;
+        }
+        dst->tempSize = calculateSingleAppTempFilesSize(apps[i]);
         list->count++;
 
         free(apps[i]);
@@ -2501,14 +2845,54 @@ void populateAppListWithSizes(AppList *list) {
     sortAppList(list, SORT_BY_SIZE);
 }
 
+static unsigned long long cleanUniversalDirTemps(const char *dirPath, const char *titleId, int depth) {
+    if (isEmergencyStopRequested() || depth > 2) return 0;
+    if (whitelistCheck(dirPath, titleId)) return 0;
+
+    DirEntries entries;
+    memset(&entries, 0, sizeof(entries));
+    if (!collectDirEntries(dirPath, &entries)) return 0;
+
+    unsigned long long freed = 0;
+    for (int i = 0; i < entries.count; i++) {
+        if (isEmergencyStopRequested()) {
+            free(entries.items[i].name);
+            continue;
+        }
+
+        char child[MAX_PATH_LENGTH];
+        safe_snprintf(child, sizeof(child), "%s/%s", dirPath, entries.items[i].name);
+
+        if (!whitelistCheck(child, titleId)) {
+            if (entries.items[i].isDir) {
+                if (!isProtectedAppSubdir(entries.items[i].name)) {
+                    if (isUniversalTempDirName(entries.items[i].name)) {
+                        freed += deleteRecursiveInternal(child, 0, titleId, 0);
+                    } else if (depth < 2) {
+                        freed += cleanUniversalDirTemps(child, titleId, depth + 1);
+                    }
+                }
+            } else if (isTempFileExtension(entries.items[i].name)) {
+                int q = 0;
+                if (safeRemoveOrQuarantineFile(child, entries.items[i].size, titleId, 0, 0, &q)) {
+                    freed += entries.items[i].size;
+                }
+            }
+        }
+        free(entries.items[i].name);
+    }
+    if (entries.items) free(entries.items);
+    return freed;
+}
+
 unsigned long long cleanSingleAppTempFiles(const char *titleId) {
-    if (!titleId || strlen(titleId) != 9) return 0;
+    if (!isValidTargetName(titleId)) return 0;
     if (whitelistCheck(NULL, titleId)) return 0;
 
     unsigned long long totalCleaned = 0;
-    const char *tempDirs[] = {"cache", "temp", "tmp", "logs", "log"};
-    int tempDirCount = sizeof(tempDirs) / sizeof(tempDirs[0]);
     int appDirCount = sizeof(APP_SCAN_DIRS) / sizeof(APP_SCAN_DIRS[0]);
+
+    sessionLogBegin("Per-App Clean", isDryRunEnabled());
 
     for (int dirIdx = 0; dirIdx < appDirCount; dirIdx++) {
         if (isEmergencyStopRequested()) break;
@@ -2520,51 +2904,12 @@ unsigned long long cleanSingleAppTempFiles(const char *titleId) {
         if (sceIoGetstat(appPath, &stat) < 0) continue;
         if (!SCE_S_ISDIR(stat.st_mode)) continue;
 
-        for (int j = 0; j < tempDirCount; j++) {
-            if (isEmergencyStopRequested()) break;
-
-            char tempDirPath[MAX_PATH_LENGTH];
-            safe_snprintf(tempDirPath, sizeof(tempDirPath), "%s/%s", appPath, tempDirs[j]);
-
-            unsigned long long before = calculateTempSizeRecursive(tempDirPath);
-            deleteRecursive(tempDirPath);
-            unsigned long long after = calculateTempSizeRecursive(tempDirPath);
-            if (before > after) totalCleaned += (before - after);
-        }
-
-        SceUID dfd = sceIoDopen(appPath);
-        if (dfd >= 0) {
-            SceIoDirent dir;
-            memset(&dir, 0, sizeof(SceIoDirent));
-
-            while (sceIoDread(dfd, &dir) > 0) {
-                if (isEmergencyStopRequested()) break;
-
-                if (strcmp(dir.d_name, ".") == 0 || strcmp(dir.d_name, "..") == 0) continue;
-
-                int skipDir = 0;
-                for (int j = 0; j < tempDirCount; j++) {
-                    if (strcmp(dir.d_name, tempDirs[j]) == 0) {
-                        skipDir = 1;
-                        break;
-                    }
-                }
-                if (skipDir) continue;
-
-                if (!SCE_S_ISDIR(dir.d_stat.st_mode) && isTempFile(dir.d_name)) {
-                    char fullPath[MAX_PATH_LENGTH];
-                    safe_snprintf(fullPath, sizeof(fullPath), "%s/%s", appPath, dir.d_name);
-
-                    if (!whitelistCheck(fullPath, titleId) && sceIoRemove(fullPath) >= 0) {
-                        totalCleaned += dir.d_stat.st_size;
-                        g_deletedFilesCount++;
-                    }
-                }
-            }
-            sceIoDclose(dfd);
-        }
+        totalCleaned += cleanUniversalDirTemps(appPath, titleId, 0);
     }
 
+    sessionLogEnd(getDeletedFilesCount(), getQuarantinedFilesCount(), 0, 0, totalCleaned);
+    g_bgQuarantinedCount = getQuarantinedFilesCount();
+    g_bgDryRunWasActive = isDryRunEnabled();
     return totalCleaned;
 }
 
@@ -2584,7 +2929,7 @@ unsigned long long calculateOrphanedDLCDataSize() {
         char dirName[MAX_FILENAME_LENGTH];
         safe_strncpy(dirName, dir.d_name, sizeof(dirName));
 
-        if (safetyIsValidTitleId(dirName) && !isTitleIdInstalled(dirName)) {
+        if (safetyIsValidTitleId(dirName) && !isTitleIdInstalled(dirName) && isOlderThanDays(&dir.d_stat.st_mtime, 30)) {
             char fullPath[MAX_PATH_LENGTH];
             safe_snprintf(fullPath, sizeof(fullPath), "ux0:addcont/%s", dirName);
             if (!whitelistCheck(fullPath, dirName)) {
@@ -2597,11 +2942,12 @@ unsigned long long calculateOrphanedDLCDataSize() {
     return total;
 }
 
-void findOrphanedDLCData() {
-    if (!cleanOrphanedDLC) return;
+unsigned long long findOrphanedDLCData() {
+    unsigned long long freed = 0;
+    if (!cleanOrphanedDLC) return 0;
 
     SceUID dfd = sceIoDopen("ux0:addcont/");
-    if (dfd < 0) return;
+    if (dfd < 0) return 0;
 
     SceIoDirent dir;
     memset(&dir, 0, sizeof(SceIoDirent));
@@ -2613,76 +2959,80 @@ void findOrphanedDLCData() {
         char dirName[MAX_FILENAME_LENGTH];
         safe_strncpy(dirName, dir.d_name, sizeof(dirName));
 
-        if (safetyIsValidTitleId(dirName) && !isTitleIdInstalled(dirName)) {
+        if (safetyIsValidTitleId(dirName) && !isTitleIdInstalled(dirName) && isOlderThanDays(&dir.d_stat.st_mtime, 30)) {
             char fullPath[MAX_PATH_LENGTH];
             safe_snprintf(fullPath, sizeof(fullPath), "ux0:addcont/%s", dirName);
             if (!whitelistCheck(fullPath, dirName)) {
-                deleteRecursiveInternal(fullPath, 1, dirName);
+                freed += deleteRecursiveInternal(fullPath, 1, dirName, 1);
             }
         }
     }
     sceIoDclose(dfd);
+    return freed;
 }
 
 unsigned long long calculateOrphanedAddcontSize() {
     unsigned long long total = 0;
-    if (!cleanOrphanedAddcont) return 0;
+    if (!cleanOrphanedDLC) return 0;
 
-    SceUID dfd = sceIoDopen("ux0:addcont/");
-    if (dfd < 0) return 0;
+    const char *roots[] = {"uma0:addcont/", "imc0:addcont/"};
+    for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
+        if (!isPathVolumeMounted(roots[r])) continue;
+        SceUID dfd = sceIoDopen(roots[r]);
+        if (dfd < 0) continue;
 
-    SceIoDirent dir;
-    memset(&dir, 0, sizeof(SceIoDirent));
+        SceIoDirent dir;
+        memset(&dir, 0, sizeof(SceIoDirent));
 
-    while (sceIoDread(dfd, &dir) > 0) {
-        if (!SCE_S_ISDIR(dir.d_stat.st_mode)) continue;
-
-        char dirName[MAX_FILENAME_LENGTH];
-        safe_strncpy(dirName, dir.d_name, sizeof(dirName));
-
-        if (strlen(dirName) != 9) {
-            char fullPath[MAX_PATH_LENGTH];
-            safe_snprintf(fullPath, sizeof(fullPath), "ux0:addcont/%s", dirName);
-            if (!whitelistCheck(fullPath, NULL)) {
-                total += calculateTempSizeRecursive(fullPath);
+        while (sceIoDread(dfd, &dir) > 0) {
+            if (!SCE_S_ISDIR(dir.d_stat.st_mode)) continue;
+            if (safetyIsValidTitleId(dir.d_name) && !isTitleIdInstalled(dir.d_name) && isOlderThanDays(&dir.d_stat.st_mtime, 30)) {
+                char fullPath[MAX_PATH_LENGTH];
+                safe_snprintf(fullPath, sizeof(fullPath), "%s%s", roots[r], dir.d_name);
+                if (!whitelistCheck(fullPath, dir.d_name)) {
+                    total += calculateTempSizeRecursive(fullPath);
+                }
             }
         }
+        sceIoDclose(dfd);
     }
-    sceIoDclose(dfd);
 
     return total;
 }
 
-void findOrphanedAddcont() {
-    if (!cleanOrphanedAddcont) return;
+unsigned long long findOrphanedAddcont() {
+    unsigned long long freed = 0;
+    if (!cleanOrphanedDLC) return 0;
 
-    SceUID dfd = sceIoDopen("ux0:addcont/");
-    if (dfd < 0) return;
+    const char *roots[] = {"uma0:addcont/", "imc0:addcont/"};
+    for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
+        if (!isPathVolumeMounted(roots[r])) continue;
+        SceUID dfd = sceIoDopen(roots[r]);
+        if (dfd < 0) continue;
 
-    SceIoDirent dir;
-    memset(&dir, 0, sizeof(SceIoDirent));
+        SceIoDirent dir;
+        memset(&dir, 0, sizeof(SceIoDirent));
 
-    while (sceIoDread(dfd, &dir) > 0) {
-        if (isEmergencyStopRequested()) break;
-        if (!SCE_S_ISDIR(dir.d_stat.st_mode)) continue;
+        while (sceIoDread(dfd, &dir) > 0) {
+            if (isEmergencyStopRequested()) break;
+            if (!SCE_S_ISDIR(dir.d_stat.st_mode)) continue;
 
-        char dirName[MAX_FILENAME_LENGTH];
-        safe_strncpy(dirName, dir.d_name, sizeof(dirName));
-
-        if (strlen(dirName) != 9) {
-            char fullPath[MAX_PATH_LENGTH];
-            safe_snprintf(fullPath, sizeof(fullPath), "ux0:addcont/%s", dirName);
-            if (!whitelistCheck(fullPath, NULL)) {
-                deleteRecursiveInternal(fullPath, 1, NULL);
+            if (safetyIsValidTitleId(dir.d_name) && !isTitleIdInstalled(dir.d_name) && isOlderThanDays(&dir.d_stat.st_mtime, 30)) {
+                char fullPath[MAX_PATH_LENGTH];
+                safe_snprintf(fullPath, sizeof(fullPath), "%s%s", roots[r], dir.d_name);
+                if (!whitelistCheck(fullPath, dir.d_name)) {
+                    freed += deleteRecursiveInternal(fullPath, 1, dir.d_name, 1);
+                }
             }
         }
+        sceIoDclose(dfd);
     }
-    sceIoDclose(dfd);
+    return freed;
 }
 
 unsigned long long calculateOrphanedLicenseFilesSize() {
     unsigned long long total = 0;
-    if (!cleanOrphanedLicenseFiles) return 0;
+    if (!cleanOrphanedDLC) return 0;
 
     SceUID dfd = sceIoDopen("ux0:license/");
     if (dfd < 0) return 0;
@@ -2715,7 +3065,7 @@ unsigned long long calculateOrphanedLicenseFilesSize() {
             }
 
             if (isOrphaned) {
-                total += dir.d_stat.st_size;
+                total += (unsigned long long)dir.d_stat.st_size;
             }
         }
     }
@@ -2724,9 +3074,10 @@ unsigned long long calculateOrphanedLicenseFilesSize() {
     return total;
 }
 
-void findOrphanedLicenseFiles() {
+unsigned long long findOrphanedLicenseFiles() {
+    unsigned long long freed = 0;
     SceUID dfd = sceIoDopen("ux0:license/");
-    if (dfd < 0) return;
+    if (dfd < 0) return 0;
 
     SceIoDirent dir;
     memset(&dir, 0, sizeof(SceIoDirent));
@@ -2743,9 +3094,9 @@ void findOrphanedLicenseFiles() {
             if (whitelistCheck(fullPath, NULL)) continue;
 
             int isOrphaned = 0;
+            char titleId[10] = {0};
 
             if (len == 20) {
-                char titleId[10] = {0};
                 memcpy(titleId, filename, 9);
                 titleId[9] = '\0';
                 if (!isTitleIdInstalled(titleId)) {
@@ -2756,25 +3107,24 @@ void findOrphanedLicenseFiles() {
             }
 
             if (isOrphaned) {
-                for (int attempt = 0; attempt < 3; attempt++) {
-                    if (sceIoRemove(fullPath) >= 0) {
-                        g_deletedFilesCount++;
-                        break;
-                    }
-                    sceKernelDelayThread(100 * 1000);
+                int q = 0;
+                if (safeRemoveOrQuarantineFile(fullPath, (unsigned long long)dir.d_stat.st_size,
+                                               titleId[0] ? titleId : NULL, 1, 1, &q)) {
+                    freed += (unsigned long long)dir.d_stat.st_size;
                 }
             }
         }
     }
     sceIoDclose(dfd);
+    return freed;
 }
 
 unsigned long long calculateEmptyLiveareaBubblesSize() {
     return 0;
 }
 
-void removeEmptyLiveareaBubbles() {
-    if (!cleanEmptyLiveareaBubbles) return;
+unsigned long long removeEmptyLiveareaBubbles() {
+    if (!cleanEmptyLiveareaBubbles) return 0;
 
     const char* bubbleDirs[] = {
         "ux0:app/",
@@ -2801,7 +3151,7 @@ void removeEmptyLiveareaBubbles() {
             if (safetyIsValidTitleId(dirName) && !isTitleIdInstalled(dirName)) {
                 char fullPath[MAX_PATH_LENGTH];
                 safe_snprintf(fullPath, sizeof(fullPath), "%s%s", bubbleDirs[d], dirName);
-                if (whitelistCheck(fullPath, dirName)) continue;
+                if (whitelistCheck(fullPath, dirName) || !safetyCanRemoveDir(fullPath)) continue;
 
                 SceUID subDfd = sceIoDopen(fullPath);
                 if (subDfd >= 0) {
@@ -2818,19 +3168,80 @@ void removeEmptyLiveareaBubbles() {
                     sceIoDclose(subDfd);
 
                     if (!hasContent) {
-                        sceIoRmdir(fullPath);
-                        g_deletedFilesCount++;
+                        if (isDryRunEnabled()) {
+                            incrementDeletedFilesCount();
+                            sessionLogEntry("DRY-RUN_DIR", fullPath, 0, "empty bubble dir");
+                        } else if (sceIoRmdir(fullPath) >= 0) {
+                            incrementDeletedFilesCount();
+                            sessionLogEntry("RMDIR", fullPath, 0, "empty bubble dir");
+                        }
                     }
                 }
             }
         }
         sceIoDclose(dfd);
     }
+    return 0;
+}
+
+unsigned long long cleanEmptyTempAndDataDirs() {
+    if (!cleanEmptyDirs) return 0;
+
+    const char *scanRoots[] = {
+        "ux0:temp/", "ux0:cache/", "ux0:data/temp/",
+        "uma0:temp/", "uma0:cache/", "imc0:temp/", "imc0:cache/"
+    };
+
+    for (size_t r = 0; r < sizeof(scanRoots) / sizeof(scanRoots[0]); r++) {
+        if (isEmergencyStopRequested()) break;
+        SceUID dfd = sceIoDopen(scanRoots[r]);
+        if (dfd < 0) continue;
+
+        SceIoDirent dir;
+        memset(&dir, 0, sizeof(SceIoDirent));
+        while (sceIoDread(dfd, &dir) > 0) {
+            if (isEmergencyStopRequested()) break;
+            if (!SCE_S_ISDIR(dir.d_stat.st_mode)) continue;
+            if (strcmp(dir.d_name, ".") == 0 || strcmp(dir.d_name, "..") == 0) continue;
+
+            char fullPath[MAX_PATH_LENGTH];
+            safe_snprintf(fullPath, sizeof(fullPath), "%s%s", scanRoots[r], dir.d_name);
+            if (!safetyCanRemoveDir(fullPath) || whitelistCheck(fullPath, NULL)) continue;
+
+            SceUID subDfd = sceIoDopen(fullPath);
+            if (subDfd >= 0) {
+                int empty = 1;
+                SceIoDirent sub;
+                memset(&sub, 0, sizeof(sub));
+                while (sceIoDread(subDfd, &sub) > 0) {
+                    if (strcmp(sub.d_name, ".") != 0 && strcmp(sub.d_name, "..") != 0) {
+                        empty = 0;
+                        break;
+                    }
+                }
+                sceIoDclose(subDfd);
+
+                if (empty) {
+                    if (isDryRunEnabled()) {
+                        incrementDeletedFilesCount();
+                        sessionLogEntry("DRY-RUN_DIR", fullPath, 0, "empty temp dir");
+                    } else if (sceIoRmdir(fullPath) >= 0) {
+                        incrementDeletedFilesCount();
+                        sessionLogEntry("RMDIR", fullPath, 0, "empty temp dir");
+                    }
+                }
+            }
+        }
+        sceIoDclose(dfd);
+    }
+    return 0;
 }
 
 #define SETTINGS_FILE_PATH "ux0:data/PSV_Cleaner/settings.bin"
 #define SETTINGS_VERSION_V1 1
-#define SETTINGS_VERSION 2
+#define SETTINGS_VERSION_V2 2
+#define SETTINGS_VERSION_V3 3
+#define SETTINGS_VERSION 4
 
 typedef struct {
     int version;
@@ -2886,129 +3297,127 @@ typedef struct {
     int cleanRePatchOrphans;
     int currentTheme;
     int languageMode;
+} PersistentSettingsV2;
+
+typedef struct {
+    PersistentSettingsV2 v2;
+    int cleanEmptyDirs;
+    int quarantineMode;
+    int dryRunMode;
+} PersistentSettingsV3;
+
+typedef struct {
+    int version;
+    int cleanSystem;
+    int cleanHomebrewCaches;
+    int cleanAllAppsTempFiles;
+    int cleanCrashDumps;
+    int cleanEmptyDirs;
+    int cleanOrphanedData;
+    int cleanOrphanedDLC;
+    int cleanEmptyLiveareaBubbles;
+    int excludePictureFolder;
+    int excludeVideoFolder;
+    int excludeVpkFiles;
+    int quarantineMode;
+    int dryRunMode;
+    int currentTheme;
+    int languageMode;
 } PersistentSettings;
 
 static void applySettingsV1(const PersistentSettingsV1 *s) {
-    excludePictureFolder = s->excludePictureFolder;
-    excludeVpkFiles = s->excludeVpkFiles;
-    excludeVitaDBCache = s->excludeVitaDBCache;
-    excludeVideoFolder = s->excludeVideoFolder;
-    cleanVitaShell = s->cleanVitaShell;
-    cleanRetroArch = s->cleanRetroArch;
-    cleanAdrenaline = s->cleanAdrenaline;
-    cleanBrowser = s->cleanBrowser;
-    cleanSystem = s->cleanSystem;
-    cleanOrphanedData = s->cleanOrphanedData;
-    cleanAllAppsTempFiles = s->cleanAllAppsTempFiles;
-    cleanPkgi = s->cleanPkgi;
-    cleanAutoplugin = s->cleanAutoplugin;
-    cleanCrashDumps = s->cleanCrashDumps;
-    cleanEasyVpK = s->cleanEasyVpK;
-    cleanDaemon = s->cleanDaemon;
-    cleanVitaGrafix = s->cleanVitaGrafix;
-    cleanOnemenu = s->cleanOnemenu;
-    cleanPCSX = s->cleanPCSX;
-    cleanMGBA = s->cleanMGBA;
-    cleanFlycast = s->cleanFlycast;
-    cleanShellbat = s->cleanShellbat;
-    cleanSwitchUser = s->cleanSwitchUser;
-    cleanITLS = s->cleanITLS;
-    cleanVHBB = s->cleanVHBB;
-    cleanPSVitaDB = s->cleanPSVitaDB;
-    cleanDownloadEnabler = s->cleanDownloadEnabler;
-    cleanMoonlight = s->cleanMoonlight;
-    cleanRetroFlow = s->cleanRetroFlow;
-    cleanHenkaku = s->cleanHenkaku;
-    cleanPSVshell = s->cleanPSVshell;
-    cleanCheatTools = s->cleanCheatTools;
-    cleanThemeCache = s->cleanThemeCache;
-    cleanNotificationCache = s->cleanNotificationCache;
-    cleanActivityLog = s->cleanActivityLog;
-    cleanPhotoMusicCache = s->cleanPhotoMusicCache;
-    cleanSceShellCache = s->cleanSceShellCache;
-    cleanFontCache = s->cleanFontCache;
-    cleanRegistryTemp = s->cleanRegistryTemp;
-    cleanNetworkCache = s->cleanNetworkCache;
-    cleanLicenseCache = s->cleanLicenseCache;
-    cleanOrphanedLicenseFiles = s->cleanOrphanedLicenseFiles;
-    cleanOrphanedDLC = s->cleanOrphanedDLC;
-    cleanOrphanedAddcont = s->cleanOrphanedAddcont;
-    cleanEmptyLiveareaBubbles = s->cleanEmptyLiveareaBubbles;
+    excludePictureFolder = s->excludePictureFolder ? 1 : 0;
+    excludeVpkFiles = s->excludeVpkFiles ? 1 : 0;
+    excludeVideoFolder = s->excludeVideoFolder ? 1 : 0;
+    cleanSystem = (s->cleanSystem || s->cleanBrowser) ? 1 : 0;
+    cleanHomebrewCaches = (s->cleanVitaShell || s->cleanRetroArch || s->cleanAdrenaline || s->cleanPkgi || s->cleanAutoplugin) ? 1 : 0;
+    cleanOrphanedData = s->cleanOrphanedData ? 1 : 0;
+    cleanAllAppsTempFiles = s->cleanAllAppsTempFiles ? 1 : 0;
+    cleanCrashDumps = s->cleanCrashDumps ? 1 : 0;
+    cleanOrphanedDLC = (s->cleanOrphanedDLC || s->cleanOrphanedAddcont || s->cleanOrphanedLicenseFiles) ? 1 : 0;
+    cleanEmptyLiveareaBubbles = s->cleanEmptyLiveareaBubbles ? 1 : 0;
 }
 
 void loadSettings() {
-    PersistentSettings s;
-    memset(&s, 0, sizeof(s));
+    unsigned char raw[sizeof(PersistentSettingsV3)];
+    memset(raw, 0, sizeof(raw));
     SceUID fd = sceIoOpen(SETTINGS_FILE_PATH, SCE_O_RDONLY, 0777);
     if (fd < 0) return;
 
-    int readSize = sceIoRead(fd, &s, sizeof(PersistentSettings));
+    int readSize = sceIoRead(fd, raw, sizeof(raw));
     sceIoClose(fd);
 
-    if (readSize == (int)sizeof(PersistentSettingsV1) && s.base.version == SETTINGS_VERSION_V1) {
-        applySettingsV1(&s.base);
-        return;
+    if (readSize == (int)sizeof(PersistentSettings)) {
+        const PersistentSettings *p = (const PersistentSettings *)raw;
+        if (p->version == SETTINGS_VERSION) {
+            cleanSystem = p->cleanSystem ? 1 : 0;
+            cleanHomebrewCaches = p->cleanHomebrewCaches ? 1 : 0;
+            cleanAllAppsTempFiles = p->cleanAllAppsTempFiles ? 1 : 0;
+            cleanCrashDumps = p->cleanCrashDumps ? 1 : 0;
+            cleanEmptyDirs = p->cleanEmptyDirs ? 1 : 0;
+            cleanOrphanedData = p->cleanOrphanedData ? 1 : 0;
+            cleanOrphanedDLC = p->cleanOrphanedDLC ? 1 : 0;
+            cleanEmptyLiveareaBubbles = p->cleanEmptyLiveareaBubbles ? 1 : 0;
+            excludePictureFolder = p->excludePictureFolder ? 1 : 0;
+            excludeVideoFolder = p->excludeVideoFolder ? 1 : 0;
+            excludeVpkFiles = p->excludeVpkFiles ? 1 : 0;
+            quarantineMode = p->quarantineMode ? 1 : 0;
+            dryRunMode = p->dryRunMode ? 1 : 0;
+            setTheme((AppTheme)p->currentTheme);
+            setLanguageMode(p->languageMode);
+            return;
+        }
     }
 
-    if (readSize == (int)sizeof(PersistentSettings) && s.base.version == SETTINGS_VERSION) {
-        applySettingsV1(&s.base);
-        cleanRePatchOrphans = s.cleanRePatchOrphans;
-        setTheme((AppTheme)s.currentTheme);
-        setLanguageMode(s.languageMode);
+    if (readSize == (int)sizeof(PersistentSettingsV1)) {
+        const PersistentSettingsV1 *v1 = (const PersistentSettingsV1 *)raw;
+        if (v1->version == SETTINGS_VERSION_V1) {
+            applySettingsV1(v1);
+            return;
+        }
+    }
+
+    if (readSize == (int)sizeof(PersistentSettingsV2)) {
+        const PersistentSettingsV2 *v2 = (const PersistentSettingsV2 *)raw;
+        if (v2->base.version == SETTINGS_VERSION_V2) {
+            applySettingsV1(&v2->base);
+            setTheme((AppTheme)v2->currentTheme);
+            setLanguageMode(v2->languageMode);
+            return;
+        }
+    }
+
+    if (readSize == (int)sizeof(PersistentSettingsV3)) {
+        const PersistentSettingsV3 *v3 = (const PersistentSettingsV3 *)raw;
+        if (v3->v2.base.version == SETTINGS_VERSION_V3) {
+            applySettingsV1(&v3->v2.base);
+            setTheme((AppTheme)v3->v2.currentTheme);
+            setLanguageMode(v3->v2.languageMode);
+            cleanEmptyDirs = v3->cleanEmptyDirs ? 1 : 0;
+            quarantineMode = v3->quarantineMode ? 1 : 0;
+            dryRunMode = v3->dryRunMode ? 1 : 0;
+        }
     }
 }
 
 void saveSettings() {
     PersistentSettings s;
-    memset(&s, 0, sizeof(PersistentSettings));
+    memset(&s, 0, sizeof(s));
 
-    s.base.version = SETTINGS_VERSION;
-    s.base.excludePictureFolder = excludePictureFolder;
-    s.base.excludeVpkFiles = excludeVpkFiles;
-    s.base.excludeVitaDBCache = excludeVitaDBCache;
-    s.base.excludeVideoFolder = excludeVideoFolder;
-    s.base.cleanVitaShell = cleanVitaShell;
-    s.base.cleanRetroArch = cleanRetroArch;
-    s.base.cleanAdrenaline = cleanAdrenaline;
-    s.base.cleanBrowser = cleanBrowser;
-    s.base.cleanSystem = cleanSystem;
-    s.base.cleanOrphanedData = cleanOrphanedData;
-    s.base.cleanAllAppsTempFiles = cleanAllAppsTempFiles;
-    s.base.cleanPkgi = cleanPkgi;
-    s.base.cleanAutoplugin = cleanAutoplugin;
-    s.base.cleanCrashDumps = cleanCrashDumps;
-    s.base.cleanEasyVpK = cleanEasyVpK;
-    s.base.cleanDaemon = cleanDaemon;
-    s.base.cleanVitaGrafix = cleanVitaGrafix;
-    s.base.cleanOnemenu = cleanOnemenu;
-    s.base.cleanPCSX = cleanPCSX;
-    s.base.cleanMGBA = cleanMGBA;
-    s.base.cleanFlycast = cleanFlycast;
-    s.base.cleanShellbat = cleanShellbat;
-    s.base.cleanSwitchUser = cleanSwitchUser;
-    s.base.cleanITLS = cleanITLS;
-    s.base.cleanVHBB = cleanVHBB;
-    s.base.cleanPSVitaDB = cleanPSVitaDB;
-    s.base.cleanDownloadEnabler = cleanDownloadEnabler;
-    s.base.cleanMoonlight = cleanMoonlight;
-    s.base.cleanRetroFlow = cleanRetroFlow;
-    s.base.cleanHenkaku = cleanHenkaku;
-    s.base.cleanPSVshell = cleanPSVshell;
-    s.base.cleanCheatTools = cleanCheatTools;
-    s.base.cleanThemeCache = cleanThemeCache;
-    s.base.cleanNotificationCache = cleanNotificationCache;
-    s.base.cleanActivityLog = cleanActivityLog;
-    s.base.cleanPhotoMusicCache = cleanPhotoMusicCache;
-    s.base.cleanSceShellCache = cleanSceShellCache;
-    s.base.cleanFontCache = cleanFontCache;
-    s.base.cleanRegistryTemp = cleanRegistryTemp;
-    s.base.cleanNetworkCache = cleanNetworkCache;
-    s.base.cleanLicenseCache = cleanLicenseCache;
-    s.base.cleanOrphanedLicenseFiles = cleanOrphanedLicenseFiles;
-    s.base.cleanOrphanedDLC = cleanOrphanedDLC;
-    s.base.cleanOrphanedAddcont = cleanOrphanedAddcont;
-    s.base.cleanEmptyLiveareaBubbles = cleanEmptyLiveareaBubbles;
-    s.cleanRePatchOrphans = cleanRePatchOrphans;
+    s.version = SETTINGS_VERSION;
+    s.cleanSystem = cleanSystem;
+    s.cleanHomebrewCaches = cleanHomebrewCaches;
+    s.cleanAllAppsTempFiles = cleanAllAppsTempFiles;
+    s.cleanCrashDumps = cleanCrashDumps;
+    s.cleanEmptyDirs = cleanEmptyDirs;
+    s.cleanOrphanedData = cleanOrphanedData;
+    s.cleanOrphanedDLC = cleanOrphanedDLC;
+    s.cleanEmptyLiveareaBubbles = cleanEmptyLiveareaBubbles;
+    s.excludePictureFolder = excludePictureFolder;
+    s.excludeVideoFolder = excludeVideoFolder;
+    s.excludeVpkFiles = excludeVpkFiles;
+    s.quarantineMode = quarantineMode;
+    s.dryRunMode = dryRunMode;
     s.currentTheme = (int)currentTheme;
     s.languageMode = languageMode;
 
@@ -3024,7 +3433,7 @@ volatile int g_bgTask = BG_TASK_IDLE;
 volatile int g_bgTaskDone = 1;
 FileList *g_bgPreviewList = NULL;
 AppList *g_bgAppList = NULL;
-char g_bgCleanAppTitleId[16] = "";
+char g_bgCleanAppTitleId[64] = "";
 volatile unsigned long long g_bgSpaceFreed = 0;
 SortMode g_bgSortMode = SORT_BY_NAME;
 char g_bgFileFilter[MAX_FILE_FILTER_LENGTH] = "";
@@ -3033,109 +3442,170 @@ int g_bgCleanSubsetMode = 0;
 unsigned long long g_bgVisibleSize = 0;
 char g_bgTargetPath[MAX_PATH_LENGTH] = "";
 char g_bgTargetTitleId[16] = "";
+int g_bgTargetIndex = -1;
 int g_bgLargeMinMB = 50;
 int g_bgLastActionOk = 0;
 char g_bgLastActionMsg[128] = "";
 char g_bgActiveModeLabel[32] = "Clean";
+volatile int g_bgQuarantinedCount = 0;
+volatile int g_bgDryRunWasActive = 0;
 
 static volatile int g_bgRunning = 0;
 static SceUID g_bgThreadId = -1;
 
+static void finishBgTask() {
+    __atomic_store_n(&g_bgTask, BG_TASK_IDLE, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_bgTaskDone, 1, __ATOMIC_RELEASE);
+}
+
 static int bgWorkerThread(SceSize argc, void *argp) {
     (void)argc;
     (void)argp;
-    while (g_bgRunning) {
-        if (g_bgTask == BG_TASK_CALC_SIZE) {
+    while (__atomic_load_n(&g_bgRunning, __ATOMIC_ACQUIRE)) {
+        int task = __atomic_load_n(&g_bgTask, __ATOMIC_ACQUIRE);
+        if (task == BG_TASK_CALC_SIZE) {
             g_cachedSpaceSize = calculateTempSize();
             g_spaceCalculationNeeded = 0;
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_SCAN_PREVIEW) {
+            finishBgTask();
+        } else if (task == BG_TASK_SCAN_PREVIEW) {
             if (g_bgPreviewList) {
                 scanFilesForPreview(g_bgPreviewList);
                 filterAndSortFileList(g_bgPreviewList, g_bgSortMode, g_bgFileFilter, &g_bgVisibleSize);
             }
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_SCAN_APPS) {
+            finishBgTask();
+        } else if (task == BG_TASK_SCAN_APPS) {
             if (g_bgAppList) {
                 populateAppListWithSizes(g_bgAppList);
             }
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_CLEAN) {
+            finishBgTask();
+        } else if (task == BG_TASK_CLEAN) {
             unsigned long long freed = cleanTemporaryFiles();
-            historyAppend(g_bgActiveModeLabel, getDeletedFilesCount(), 0, isEmergencyStopRequested(), freed);
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_CLEAN_PREVIEW_SUBSET) {
+            if (!isDryRunEnabled()) {
+                historyAppend(g_bgActiveModeLabel, getDeletedFilesCount(), 0, isEmergencyStopRequested(), freed);
+                analyzerInvalidateCache();
+            } else {
+                historyAppend("Dry Run (Sim)", getDeletedFilesCount(), 0, isEmergencyStopRequested(), 0);
+            }
+            finishBgTask();
+        } else if (task == BG_TASK_CLEAN_PREVIEW_SUBSET) {
             unsigned long long freed = 0;
             if (g_bgCleanSubsetMode == 1) {
                 freed = cleanSelectedPreviewFiles(g_bgPreviewList);
             } else {
                 freed = cleanFilteredPreviewFiles(g_bgPreviewList, g_bgFileFilter, g_bgSearchQuery);
             }
-            historyAppend(g_bgActiveModeLabel, getDeletedFilesCount(), 0, isEmergencyStopRequested(), freed);
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_CLEAN_APP) {
+            if (!isDryRunEnabled()) {
+                historyAppend(g_bgActiveModeLabel, getDeletedFilesCount(), 0, isEmergencyStopRequested(), freed);
+                analyzerInvalidateCache();
+            } else {
+                historyAppend("Dry Run Preview", getDeletedFilesCount(), 0, isEmergencyStopRequested(), 0);
+            }
+            finishBgTask();
+        } else if (task == BG_TASK_CLEAN_APP) {
             g_bgSpaceFreed = cleanSingleAppTempFiles(g_bgCleanAppTitleId);
-            historyAppend("Per-App Clean", getDeletedFilesCount(), 0, isEmergencyStopRequested(), g_bgSpaceFreed);
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_ANALYZE_VOLUME) {
+            if (!isDryRunEnabled()) {
+                historyAppend("Per-App Clean", getDeletedFilesCount(), 0, isEmergencyStopRequested(), g_bgSpaceFreed);
+                analyzerInvalidateCache();
+            }
+            finishBgTask();
+        } else if (task == BG_TASK_ANALYZE_VOLUME) {
             analyzerScanVolume(g_analyzerActiveVolume);
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_ANALYZE_DIR) {
+            finishBgTask();
+        } else if (task == BG_TASK_ANALYZE_VOLUME_FORCE) {
+            if (g_analyzerActiveVolume >= 0 && g_analyzerActiveVolume < ANALYZER_MAX_VOLUMES) {
+                g_analyzerVolumes[g_analyzerActiveVolume].scanned = 0;
+            }
+            analyzerScanVolume(g_analyzerActiveVolume);
+            finishBgTask();
+        } else if (task == BG_TASK_ANALYZE_DIR) {
             analyzerBrowseDir(g_bgTargetPath);
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_SMART_SCAN) {
+            finishBgTask();
+        } else if (task == BG_TASK_SMART_SCAN) {
             smartCleanScan();
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_SMART_CLEAN) {
+            finishBgTask();
+        } else if (task == BG_TASK_SMART_CLEAN) {
             startOperation();
             smartCleanRun();
-            historyAppend("Smart Clean", (int)g_cleanReport.filesDeleted, (int)g_cleanReport.filesFailed, isEmergencyStopRequested(), g_cleanReport.bytesRecovered);
+            if (!g_cleanReport.dryRun) {
+                historyAppend("Smart Clean", (int)g_cleanReport.filesDeleted, (int)g_cleanReport.filesFailed,
+                              isEmergencyStopRequested(), g_cleanReport.bytesRecovered);
+                analyzerInvalidateCache();
+            } else {
+                historyAppend("Dry Run Smart", (int)g_cleanReport.filesDeleted, 0, isEmergencyStopRequested(), 0);
+            }
             endOperation();
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_ORPHAN_SCAN) {
+            finishBgTask();
+        } else if (task == BG_TASK_ORPHAN_SCAN) {
             orphanScanRun();
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_ORPHAN_DELETE) {
+            finishBgTask();
+        } else if (task == BG_TASK_ORPHAN_DELETE) {
             startOperation();
             orphanDeleteSelected();
-            historyAppend("Orphan Clean", (int)g_cleanReport.filesDeleted, (int)g_cleanReport.filesFailed, isEmergencyStopRequested(), g_cleanReport.bytesRecovered);
+            if (!g_cleanReport.dryRun) {
+                historyAppend("Orphan Clean", (int)g_cleanReport.filesDeleted, (int)g_cleanReport.filesFailed,
+                              isEmergencyStopRequested(), g_cleanReport.bytesRecovered);
+                analyzerInvalidateCache();
+            }
             endOperation();
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_LARGE_SCAN) {
+            finishBgTask();
+        } else if (task == BG_TASK_LARGE_SCAN) {
             largeFilesScanRun(g_bgLargeMinMB);
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_LARGE_DELETE) {
+            finishBgTask();
+        } else if (task == BG_TASK_LARGE_DELETE) {
             startOperation();
             largeFilesDeleteSelected();
+            if (!g_cleanReport.dryRun) analyzerInvalidateCache();
             endOperation();
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_TAI_AUDIT) {
+            finishBgTask();
+        } else if (task == BG_TASK_TAI_AUDIT) {
             taiAuditRun();
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
-        } else if (g_bgTask == BG_TASK_BACKUP_SAVE || g_bgTask == BG_TASK_BACKUP_DELETE_SAVE) {
-            int del = (g_bgTask == BG_TASK_BACKUP_DELETE_SAVE) ? 1 : 0;
+            finishBgTask();
+        } else if (task == BG_TASK_TAI_FIX_BROKEN) {
+            g_bgLastActionOk = taiDisableBrokenAndDuplicates(g_bgLastActionMsg, sizeof(g_bgLastActionMsg));
+            taiAuditRun();
+            finishBgTask();
+        } else if (task == BG_TASK_BACKUP_SAVE || task == BG_TASK_BACKUP_DELETE_SAVE) {
+            int del = (task == BG_TASK_BACKUP_DELETE_SAVE) ? 1 : 0;
             g_bgLastActionOk = backupOrphanSaveZip(g_bgTargetTitleId, g_bgTargetPath, del, g_bgLastActionMsg, sizeof(g_bgLastActionMsg));
             if (g_bgLastActionOk && del) {
                 orphanScanRun();
                 invalidateSpaceCache();
+                analyzerInvalidateCache();
             }
-            g_bgTask = BG_TASK_IDLE;
-            g_bgTaskDone = 1;
+            finishBgTask();
+        } else if (task == BG_TASK_BACKUP_ALL_SAVES) {
+            int cnt = 0;
+            g_bgLastActionOk = backupAllOrphanSavesZip(&cnt, g_bgLastActionMsg, sizeof(g_bgLastActionMsg));
+            finishBgTask();
+        } else if (task == BG_TASK_QUARANTINE_LIST) {
+            quarantineLoad();
+            finishBgTask();
+        } else if (task == BG_TASK_QUARANTINE_RESTORE) {
+            g_bgLastActionOk = quarantineRestoreItem(g_bgTargetIndex);
+            safe_strncpy(g_bgLastActionMsg, g_bgLastActionOk ? "Item restored" : "Restore failed", sizeof(g_bgLastActionMsg));
+            invalidateSpaceCache();
+            analyzerInvalidateCache();
+            finishBgTask();
+        } else if (task == BG_TASK_QUARANTINE_DELETE) {
+            g_bgLastActionOk = quarantineDeleteItem(g_bgTargetIndex);
+            safe_strncpy(g_bgLastActionMsg, g_bgLastActionOk ? "Item purged" : "Purge failed", sizeof(g_bgLastActionMsg));
+            finishBgTask();
+        } else if (task == BG_TASK_QUARANTINE_EMPTY) {
+            quarantineClearAll();
+            g_bgLastActionOk = 1;
+            safe_strncpy(g_bgLastActionMsg, "Quarantine emptied", sizeof(g_bgLastActionMsg));
+            finishBgTask();
+        } else if (task == BG_TASK_SYSDIAG) {
+            sysDiagGather();
+            finishBgTask();
+        } else if (task == BG_TASK_UPDATE_CHECK) {
+            updateCheckRun();
+            finishBgTask();
+        } else if (task == BG_TASK_UPDATE_INSTALL) {
+            startOperation();
+            updateDownloadAndInstall();
+            endOperation();
+            finishBgTask();
         }
         sceKernelDelayThread(8 * 1000);
     }
@@ -3146,37 +3616,37 @@ static int bgWorkerThread(SceSize argc, void *argp) {
 void startBgWorker() {
     if (g_bgThreadId >= 0) return;
     maintenanceInit();
-    g_bgRunning = 1;
+    __atomic_store_n(&g_bgRunning, 1, __ATOMIC_RELEASE);
     g_bgThreadId = sceKernelCreateThread("psv_cleaner_bg", bgWorkerThread, 0x10000101, 0x40000, 0, 0, NULL);
     if (g_bgThreadId >= 0) {
         sceKernelStartThread(g_bgThreadId, 0, NULL);
     } else {
-        g_bgRunning = 0;
+        __atomic_store_n(&g_bgRunning, 0, __ATOMIC_RELEASE);
     }
 }
 
 void stopBgWorker() {
     if (g_bgThreadId < 0) return;
-    g_bgRunning = 0;
+    __atomic_store_n(&g_bgRunning, 0, __ATOMIC_RELEASE);
     requestEmergencyStop();
     sceKernelWaitThreadEnd(g_bgThreadId, NULL, NULL);
     sceKernelDeleteThread(g_bgThreadId);
     g_bgThreadId = -1;
-    g_emergencyStop = 0;
+    __atomic_store_n(&g_emergencyStop, 0, __ATOMIC_RELEASE);
 }
 
 void requestBgTask(BgTask task) {
-    if (!g_bgRunning || !g_bgTaskDone) return;
-    g_bgTaskDone = 0;
-    g_bgTask = task;
+    if (!__atomic_load_n(&g_bgRunning, __ATOMIC_ACQUIRE) || !__atomic_load_n(&g_bgTaskDone, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&g_bgTaskDone, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_bgTask, (int)task, __ATOMIC_RELEASE);
 }
 
 int isBgBusy() {
-    return g_bgRunning && !g_bgTaskDone;
+    return __atomic_load_n(&g_bgRunning, __ATOMIC_ACQUIRE) && !__atomic_load_n(&g_bgTaskDone, __ATOMIC_ACQUIRE);
 }
 
 void waitBgIdle() {
-    while (g_bgRunning && !g_bgTaskDone) {
+    while (__atomic_load_n(&g_bgRunning, __ATOMIC_ACQUIRE) && !__atomic_load_n(&g_bgTaskDone, __ATOMIC_ACQUIRE)) {
         sceKernelDelayThread(10 * 1000);
     }
 }
